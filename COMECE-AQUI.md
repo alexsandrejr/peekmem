@@ -7,17 +7,64 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
+### Feito, sem release: teclado e mouse (`pk.Input`)
+
+Na `main` desde 02/12/2026 (`c912113`); ainda fora do PyPI, que segue na 0.5.0.
+
+O pedido: funções de mouse e teclado o mais completas e versáteis possível, porque há
+janelas que não aceitam certos tipos de entrada. O código em Python do `pxg-bot/controle`
+foi só referência, não modelo a seguir.
+
+API e tabela dos seis métodos no `README.md`; decisões na seção 5.5 do plano.
+
+**Testado nesta máquina (Windows 11, Python 3.12, uma compilação local):** entrada 99/99
+(3 vezes seguidas), memória 68/68, overlay 47/47, Rust 9 passaram e 1 ignorado (queda
+de GPU, só com `--include-ignored`).
+
+**App Tk à parte:** as teclas chegaram por `post`, `message`, `attach`, `send` e `scan`; o
+Ctrl só valeu com `attach`, `send` e `scan`; o clique no botão só com `send` e `scan`.
+
+**CI no GitHub (`c912113`, branch `input`):** 8/8 verdes; entrada 99/99 no Python 3.12.
+
+**Não testado:** entrada em outros Pythons, jogo real, DPI diferente de 100%, vários monitores, botões trocados, alvo como
+administrador, `input_probe.py` com uma janela de verdade (só a listagem rodou).
+
+**Esperado no PXG:** o Shift em segundo plano deve continuar falhando. Pelas medições do
+`pxg-bot/controle/README.md` (seção 2b), o jogo lê o teclado físico, e a técnica do
+`attach` já falhou lá. Com o jogo em foco, tentar `send` ou `scan`.
+
+**Próximos passos:**
+
+1. Usuário roda o `input_probe.py` em uma janela que recusa entrada e diz o que funcionou.
+2. Com a aprovação dele: versão 0.6.0, seguindo "Publicar" e "Como trabalhamos".
+
+**Instalar a `main` para experimentar** (o Python do sistema tem a 0.1.0 e o venv do
+`pxg-bot` não tem o peekmem; em 02/12/2026). A versão ainda é 0.5.0, igual à do PyPI,
+então instale pelo caminho da wheel:
+
+```powershell
+maturin build --release
+pip install --force-reinstall target/wheels/peekmem-0.5.0-cp38-abi3-win_amd64.whl
+python tests/input_test.py       # move o cursor e toma o foco por alguns segundos
+python examples/input_probe.py   # sem argumentos, lista as janelas
+python examples/input_probe.py "Titulo da janela" f1
+```
+
+As wheels 0.1.0 em `target/wheels/` e `dist/` são antigas.
+
+### Já pronto e publicado
+
 **Estado:** núcleo completo e validado ponta a ponta no Windows — 68/68 testes
 funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
-**Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
-FFI compilou sem alteração; 5/5 testes Rust também passam.
+**Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
 
 **Publicado:** 0.5.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
-**CI:** `.github/workflows/ci.yml` compila a wheel de Windows e roda os
-testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
+**CI:** `.github/workflows/ci.yml`, a cada push: testes Rust, wheel de Windows, memória em
+Python 3.8, 3.12, 3.13 e 3.14, instalação do fonte e overlay (obrigatório). Não publica
+nada. O `input_test.py` roda no mesmo job do overlay.
 
 **Batch de leitura: feito** (`read_batch`, `read_batch_f32`).
 
@@ -26,8 +73,6 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 **Overlay Direct2D: feito** (seção 5.4 do plano).
 
 **0.3.0:** `aob_scan_regions`, imagens e título parcial no overlay, `examples/`.
-
-**O que falta agora:** nada pendente no roadmap.
 
 **Só Windows (02/12/2026):** o suporte a Linux foi removido na 0.5.0 (a
 0.4.0 foi pulada). A 0.3.0 é a última com Linux.
@@ -65,12 +110,15 @@ maturin --version
 cd caminho/do/peekmem
 
 maturin build --release
-pip install --force-reinstall --find-links target/wheels peekmem
+pip install --force-reinstall target/wheels/peekmem-<versao>-cp38-abi3-win_amd64.whl
 
-python tests/run_test.py
+python tests/run_test.py      # memória: 68
+python tests/overlay_test.py  # overlay: 47, precisa de desktop
+python tests/input_test.py    # entrada: 99, precisa de desktop
 ```
 
-Resultado esperado: `RESULTADO: 68 passaram, 0 falharam`.
+Resultado esperado do primeiro: `RESULTADO: 68 passaram, 0 falharam`. Os outros dois podem
+pular casos (SKIP) se o Windows negar o foco.
 
 ### 3. Se der erro
 
@@ -84,8 +132,9 @@ Resultado esperado: `RESULTADO: 68 passaram, 0 falharam`.
 
 ## Próximos passos
 
-Roadmap concluído. Sem teste ainda: overlay em jogo real, vários
-monitores, DPI misto e queda real da GPU.
+Os de teclado e mouse estão no topo, em "Onde paramos". No resto o roadmap está
+concluído. Sem teste ainda: overlay em jogo real, vários monitores, DPI misto e queda
+real da GPU.
 
 ---
 
@@ -116,7 +165,7 @@ liga, o teste desliga).
 ```powershell
 cargo check                      # feedback rápido de compilação
 cargo clippy                     # lint
-cargo test --no-default-features # testes Rust (parser do scan)
+cargo test --no-default-features # testes Rust
 maturin develop --release        # compila e instala no venv ativo
 python tests/run_test.py         # teste funcional ponta a ponta
 ```
@@ -142,10 +191,16 @@ peekmem/
 │   ├── raw.rs          <- FFI do Windows (windows-sys)
 │   ├── process.rs      <- #[pyclass] Process + métodos tipados
 │   ├── scan.rs         <- AOB scan com SIMD + testes unitários
+│   ├── overlay.rs      <- overlay em Direct2D
+│   ├── input.rs        <- teclado e mouse
+│   ├── window.rs       <- encontrar janelas (overlay e entrada)
 │   └── error.rs        <- peekmem.MemoryError
+├── examples/           <- overlay_demo.py, mini_game.py, input_probe.py
 └── tests/
     ├── run_test.py     <- teste funcional (68 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
+    ├── overlay_test.py <- overlay: confere pixels na tela (47 casos)
+    ├── input_test.py   <- entrada: confere as mensagens recebidas (99 casos)
     └── README.md
 ```
 
@@ -153,6 +208,7 @@ peekmem/
 - novo tipo de leitura → `process.rs` (wrapper de 1 linha sobre `read_pod`)
 - nova syscall/API de SO → `raw.rs`
 - lógica de scan → `scan.rs`
+- novo jeito de mandar tecla ou clique → `input.rs`
 - nova mensagem de erro → `error.rs`
 - qualquer método novo → espelhar em `peekmem.pyi`
 
@@ -175,3 +231,17 @@ git push origin vX.Y.Z
 O workflow confere se a tag bate com a versão, compila, testa e só então publica.
 Publica só a wheel de Windows, sem sdist: com sdist, o pip no Linux tentaria compilar
 e falharia, em vez de ficar na 0.3.0.
+
+### Como trabalhamos (combinado até aqui)
+
+- Só Windows: não testar nem desenvolver no Linux. O Linux ficou na 0.3.0.
+- Cada novidade em uma branch. Commit e push para a `main`, tag e release só com o
+  "pode" do usuário.
+- Ordem da release: branch → push → esperar **todos** os jobs terminarem → fast-forward da
+  `main` → tag → conferir no PyPI com instalação limpa e rodar os testes → **só então**
+  atualizar este guia → apagar a branch já incluída na `main`.
+- O registro das execuções do GitHub Actions demora a aparecer; confira pelos jobs, e não só
+  pelo estado da execução.
+- O PyO3 fica na 0.29: a 0.30 largou o Python 3.8.
+- Identidade do git local ao repositório, com e-mail noreply do GitHub. Nunca usar o e-mail
+  pessoal nem pedir token do PyPI.
