@@ -43,6 +43,9 @@ while ov.begin():                        # False quando o alvo fecha
 Só aparece com o alvo em primeiro plano; use `foreground_only=False` para mudar.
 Não aparece sobre tela cheia exclusiva.
 
+Exemplo completo, com leitura de memória e um alvo incluso:
+`python examples/overlay_demo.py`.
+
 ## Decisões de performance
 
 | Decisão | Por quê |
@@ -71,6 +74,7 @@ peekmem/
 ├── README.md
 ├── COMECE-AQUI.md      # estado atual e como continuar
 ├── peekmem-plano.md    # plano, decisões e roadmap detalhado
+├── examples/           # overlay sobre um mini jogo, de ponta a ponta
 ├── tests/              # teste funcional ponta a ponta (46 casos)
 └── src/
     ├── lib.rs          # #[pymodule], funções de nível de módulo
