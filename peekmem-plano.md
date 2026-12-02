@@ -160,7 +160,7 @@ e `aob_scan_module(modulo, padrao) -> int | None`.
 - No Linux a faixa do módulo são os mapeamentos com o mesmo path; o `.bss`
   (anônimo) fica de fora.
 
-### 5.4 Overlay — FEITO na branch `overlay` (2026-12-02)
+### 5.4 Overlay — FEITO, 0.2.0 (2026-12-02)
 `pk.Overlay(titulo_ou_pid, foreground_only=True)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
 DirectComposition (`src/overlay.rs`), com o crate `windows` só no Windows. A
 janela fica fora da barra de tarefas e do Alt+Tab, não recebe foco e o clique

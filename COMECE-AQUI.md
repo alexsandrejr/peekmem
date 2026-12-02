@@ -14,7 +14,7 @@ performance no Linux (os de batch, no Windows, estão na seção 5.2): leitura a
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
 FFI compilou sem alteração; 5/5 testes Rust também passam.
 
-**Publicado:** 0.1.1 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.2.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml` compila as wheels de Linux e Windows e roda os
@@ -24,9 +24,9 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **Enumeração de regiões: feita** (`regions`, `aob_scan_module`).
 
-**Overlay Direct2D: feito** na branch `overlay` (seção 5.4 do plano), versão 0.2.0.
+**Overlay Direct2D: feito** (seção 5.4 do plano).
 
-**O que falta agora:** levar a `overlay` para a `main` e lançar a 0.2.0.
+**O que falta agora:** imagens e título parcial no overlay (opcionais).
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -82,7 +82,7 @@ Resultado esperado: `RESULTADO: 46 passaram, 0 falharam`.
 
 Prioridade clara, pelo que o benchmark mostrou:
 
-1. **Lançar a 0.2.0** (seção "Publicar").
+1. **Overlay:** imagens e título parcial. Seção 5.4.
 
 ---
 
