@@ -22,6 +22,7 @@ addr = proc.read_ptr_chain(base, [0x18, 0x40, 0x8])
 
 hit = proc.aob_scan("48 8B 05 ?? ?? ?? ??", base, 0x100000)
 hit = proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")  # modulo inteiro
+hit = proc.aob_scan_regions("88 77 66 55", "rw-")                 # processo inteiro, so dados
 ```
 
 ## Overlay (só Windows)
@@ -31,16 +32,19 @@ aparece na barra de tarefas nem no Alt+Tab, não recebe foco, e o clique atraves
 
 ```python
 ov = pk.Overlay("Nome da janela")        # ou pk.Overlay(proc.pid)
+icon = ov.load_image("icone.png")        # carregue uma vez, fora do laço
 
 while ov.begin():                        # False quando o alvo fecha
     ov.rect(100, 100, 50, 80, 0xFF0000FF, thickness=2)   # cores em 0xRRGGBBAA
     ov.circle(125, 90, 8, 0xFF0000FF, fill=True)
     ov.line(0, 0, 200, 200, 0x00FF00FF)
     ov.text(100, 185, "HP 100", size=14, font="Consolas")
+    ov.image(icon, 160, 100, 32, 32, opacity=0.8)
     ov.end()                             # envia o quadro e espera o vsync
 ```
 
 Só aparece com o alvo em primeiro plano; use `foreground_only=False` para mudar.
+Com `partial=True` basta um pedaço do título, desde que só uma janela o tenha.
 Não aparece sobre tela cheia exclusiva.
 
 Exemplo completo, com leitura de memória e um alvo incluso:
@@ -75,7 +79,7 @@ peekmem/
 ├── COMECE-AQUI.md      # estado atual e como continuar
 ├── peekmem-plano.md    # plano, decisões e roadmap detalhado
 ├── examples/           # overlay sobre um mini jogo, de ponta a ponta
-├── tests/              # teste funcional ponta a ponta (46 casos)
+├── tests/              # teste funcional ponta a ponta (52 casos)
 └── src/
     ├── lib.rs          # #[pymodule], funções de nível de módulo
     ├── raw.rs          # FFI: Windows (windows-sys) e Linux (libc)
@@ -124,9 +128,9 @@ sudo sysctl -w kernel.yama.ptrace_scope=0
 
 ## Status
 
-Núcleo validado ponta a ponta no Linux: **46/46 testes funcionais passando**
+Núcleo validado ponta a ponta no Linux: **52/52 testes funcionais passando**
 contra um processo vivo (`tests/`), com leitura ~2,5 M ops/s e scan ~1,33 GB/s.
-O caminho de Windows foi compilado e testado numa máquina Windows: 46/46 testes
+O caminho de Windows foi compilado e testado numa máquina Windows: 52/52 testes
 funcionais passando (Python 3.12, MSVC).
 
 Pendências no roadmap (`peekmem-plano.md`):

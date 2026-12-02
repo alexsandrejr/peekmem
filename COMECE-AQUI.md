@@ -8,7 +8,7 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 ## Onde paramos (02/12/2026)
 
 **Estado:** núcleo completo e **validado ponta a ponta no Linux e no Windows** —
-46/46 testes funcionais passando contra um processo vivo nos dois. Números de
+52/52 testes funcionais passando contra um processo vivo nos dois. Números de
 performance no Linux (os de batch, no Windows, estão na seção 5.2): leitura a ~2,5 M ops/s, scan a ~1,33 GB/s.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
@@ -26,7 +26,8 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **Overlay Direct2D: feito** (seção 5.4 do plano).
 
-**O que falta agora:** imagens e título parcial no overlay (opcionais).
+**0.3.0 (branch `v0.3`):** `aob_scan_regions`, imagens e título parcial no overlay,
+`examples/`. **O que falta agora:** lançar a 0.3.0.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -66,7 +67,7 @@ python tests/run_test.py
 O teste é o mesmo nos dois sistemas: ele escolhe o módulo do alvo
 (`python.exe` ou `libc.so.6`) e os caminhos sozinho.
 
-Resultado esperado: `RESULTADO: 46 passaram, 0 falharam`.
+Resultado esperado: `RESULTADO: 52 passaram, 0 falharam`.
 
 ### 3. Se der erro
 
@@ -82,7 +83,7 @@ Resultado esperado: `RESULTADO: 46 passaram, 0 falharam`.
 
 Prioridade clara, pelo que o benchmark mostrou:
 
-1. **Overlay:** imagens e título parcial. Seção 5.4.
+1. **Lançar a 0.3.0** (seção "Publicar").
 
 ---
 
@@ -141,7 +142,7 @@ peekmem/
 │   ├── scan.rs         <- AOB scan com SIMD + testes unitários
 │   └── error.rs        <- peekmem.MemoryError
 └── tests/
-    ├── run_test.py     <- teste funcional (46 casos)
+    ├── run_test.py     <- teste funcional (52 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
     └── README.md
 ```

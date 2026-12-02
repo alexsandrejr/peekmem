@@ -16,6 +16,9 @@ p1  = ctypes.c_void_p(ctypes.addressof(p2))
 # vetor grande pro teste de batch (passa de 1024 enderecos e de 64 KB)
 arr = (ctypes.c_float * 20000)(*range(20000))
 
+# assinatura que so existe neste endereco: como ints, nao aparece em constantes
+sig = (ctypes.c_uint64 * 2)(0x1122334455667788, 0x99AABBCCDDEEFF01)
+
 info = {
     "pid":   os.getpid(),
     "f32":   ctypes.addressof(f32),
@@ -25,6 +28,7 @@ info = {
     "text":  ctypes.addressof(text),
     "patt":  ctypes.addressof(patt),
     "arr":   ctypes.addressof(arr),
+    "sig":   ctypes.addressof(sig),
     "chain": ctypes.addressof(p1),
 }
 with open(sys.argv[1], "w") as fh:

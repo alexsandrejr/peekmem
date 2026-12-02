@@ -38,6 +38,19 @@ fn zeroed(n: usize) -> PyResult<Vec<u8>> {
     }
 }
 
+/// Junta trechos [inicio, fim) colados (ex: .text e .rdata), senao um match na
+/// fronteira entre eles se perderia. Espera a entrada em ordem de endereco.
+fn merge_spans(parts: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in parts {
+        match out.last_mut() {
+            Some(last) if last.1 == s => last.1 = e,
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
 #[pyclass(module = "peekmem")]
 pub struct Process {
     #[pyo3(get)]
@@ -69,6 +82,12 @@ impl Process {
     fn module_range(&self, name: &str) -> PyResult<(usize, usize)> {
         raw::module_range(&self.handle, self.pid, name)
             .ok_or_else(|| err_msg(format!("module {name:?} not found in pid {}", self.pid)))
+    }
+
+    /// Scan de [start, end) em blocos, pra limitar a memoria usada.
+    fn scan_span(&self, pat: &Pattern, start: usize, end: usize) -> PyResult<Option<usize>> {
+        const CHUNK: usize = 4 * 1024 * 1024;
+        pat.find_chunked(start, end - start, CHUNK, |a, buf| raw::read(&self.handle, a, buf))
     }
 
     /// Le `size` bytes de cada endereco num buffer so, com o GIL liberado.
@@ -310,29 +329,65 @@ impl Process {
         module: &str,
         pattern: &str,
     ) -> PyResult<Option<usize>> {
-        const CHUNK: usize = 4 * 1024 * 1024;
         let pat = Pattern::parse(pattern)?;
         py.allow_threads(|| {
             let (base, size) = self.module_range(module)?;
-            // Junta regioes coladas (ex: .text e .rdata), senao um match na
-            // fronteira entre elas se perderia.
-            let mut spans: Vec<(usize, usize)> = Vec::new(); // [inicio, fim)
-            for (start, len, _) in raw::regions(&self.handle)? {
-                let (s, e) = (start.max(base), (start + len).min(base + size));
-                if s >= e {
-                    continue;
-                }
-                match spans.last_mut() {
-                    Some(last) if last.1 == s => last.1 = e,
-                    _ => spans.push((s, e)),
-                }
-            }
-            for (s, e) in spans {
-                let hit =
-                    pat.find_chunked(s, e - s, CHUNK, |a, buf| raw::read(&self.handle, a, buf))?;
+            let parts = raw::regions(&self.handle)?
+                .into_iter()
+                .map(|(start, len, _)| (start.max(base), (start + len).min(base + size)))
+                .filter(|(s, e)| s < e);
+            for (s, e) in merge_spans(parts) {
+                let hit = self.scan_span(&pat, s, e)?;
                 if hit.is_some() {
                     return Ok(hit);
                 }
+            }
+            Ok(None)
+        })
+    }
+
+    /// Primeiro endereco que casa em toda a memoria legivel do processo, ou so nas
+    /// regioes com a protecao `prot` (ex: "rw-" para dados).
+    ///
+    /// Regioes que o alvo libera durante a busca sao puladas.
+    #[pyo3(signature = (pattern, prot = None))]
+    fn aob_scan_regions(
+        &self,
+        py: Python<'_>,
+        pattern: &str,
+        prot: Option<&str>,
+    ) -> PyResult<Option<usize>> {
+        let pat = Pattern::parse(pattern)?;
+        if let Some(p) = prot.filter(|p| !["r--", "rw-", "r-x", "rwx"].contains(p)) {
+            return Err(err_msg(format!("invalid protection: {p:?} (use r--, rw-, r-x or rwx)")));
+        }
+        py.allow_threads(|| {
+            let parts: Vec<(usize, usize)> = raw::regions(&self.handle)?
+                .into_iter()
+                .filter(|(_, _, p)| prot.is_none_or(|want| want == p.as_str()))
+                .map(|(start, len, _)| (start, start + len))
+                .collect();
+            let mut skipped = false;
+            for (s, e) in merge_spans(parts.iter().copied()) {
+                let mut hit = self.scan_span(&pat, s, e);
+                if hit.is_err() {
+                    // Algo sumiu no meio: tenta cada regiao do trecho sozinha.
+                    skipped = true;
+                    hit = Ok(None);
+                    for &(a, b) in parts.iter().filter(|(a, b)| *a >= s && *b <= e) {
+                        if let Ok(Some(found)) = self.scan_span(&pat, a, b) {
+                            hit = Ok(Some(found));
+                            break;
+                        }
+                    }
+                }
+                if let Ok(Some(found)) = hit {
+                    return Ok(Some(found));
+                }
+            }
+            // Pular regioes e normal, mas se o processo morreu isso e um erro.
+            if skipped && raw::regions(&self.handle)?.is_empty() {
+                return Err(err_msg(format!("process {} is gone", self.pid)));
             }
             Ok(None)
         })

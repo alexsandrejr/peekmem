@@ -1,6 +1,6 @@
 """Teste do overlay (so Windows, precisa de desktop): abre uma janela alvo azul,
 desenha por cima e confere os pixels que chegaram na tela."""
-import ctypes, subprocess, sys, time
+import ctypes, os, struct, subprocess, sys, tempfile, time, zlib
 import tkinter as tk
 from ctypes import wintypes as wt
 import peekmem as pk
@@ -75,6 +75,15 @@ def focus(h):
         u.ShowWindow(h, 6)
         u.ShowWindow(h, 9)
 
+def png(path, rgba):
+    """PNG 4x4 de uma cor so."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    raw = (b"\0" + bytes(rgba) * 4) * 4
+    with open(path, "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 6, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
 proc = subprocess.Popen([sys.executable, "-c", TARGET])
 try:
     for _ in range(100):
@@ -87,6 +96,10 @@ try:
     check("foco nao roubado", u.GetForegroundWindow(), fg)
 
     FONT = "Segoe UI"
+    tmp = tempfile.mkdtemp()
+    png(os.path.join(tmp, "á.png"), (255, 0, 255, 255))
+    png(os.path.join(tmp, "b.png"), (255, 0, 0, 128))
+    img, half = (ov.load_image(os.path.join(tmp, n)) for n in ("á.png", "b.png"))
     def frames(n=20):
         for _ in range(n):
             if not ov.begin(): return False
@@ -95,6 +108,10 @@ try:
             ov.line(50, 200, 350, 200, 0xFFFF00FF, 5)
             ov.rect(250, 50, 60, 60, 0xFF000080, fill=True)  # meio transparente
             ov.text(50, 230, "HP 100", 24)
+            ov.image(img, 50, 130, 40, 40)
+            ov.image(img, 110, 130)  # tamanho original: 4x4
+            ov.image(half, 320, 130, 40, 40)
+            ov.image(img, 350, 60, 40, 40, opacity=0.5)
             ov.circle(180, 150, 20, 0x00FFFFFF, fill=True)
             ov.circle(280, 150, 20, 0x00FFFFFF, thickness=4)
             ov.text(200, 230, "WWWW", 24, font=FONT)
@@ -111,6 +128,19 @@ try:
     check("alpha 50%", abs((c >> 16) - 128) < 4 and abs((c & 255) - 127) < 4, True)
     check("texto desenhado", any(pixel(x, y) != 0x0000FF for x in range(50, 130) for y in range(238, 258, 4)), True)
 
+    check("imagem", hex(pixel(70, 150)), hex(0xFF00FF))
+    check("imagem tamanho original", (hex(pixel(112, 132)), hex(pixel(116, 136))), (hex(0xFF00FF), hex(0x0000FF)))
+    c = pixel(340, 150)
+    check("imagem com alpha", abs((c >> 16) - 128) < 4 and abs((c & 255) - 127) < 4, True)
+    c = pixel(370, 80)
+    check("imagem com opacity", abs((c >> 16) - 128) < 4 and (c & 255) > 250, True)
+    for name, fn, exc in [("imagem inexistente", lambda: ov.load_image("nao_existe.png"), RuntimeError),
+                          ("arquivo que nao e imagem", lambda: ov.load_image(__file__), RuntimeError),
+                          ("id de imagem invalido", lambda: ov.image(99, 0, 0), ValueError)]:
+        try:
+            fn(); check(name, "sem excecao", exc.__name__)
+        except exc as e:
+            check(name, type(e).__name__, exc.__name__); print("        ->", e)
     check("circulo cheio", hex(pixel(180, 150)), hex(0x00FFFF))
     check("circulo contorno", (hex(pixel(260, 150)), hex(pixel(280, 150))), (hex(0x00FFFF), hex(0x0000FF)))
     grid = lambda: [pixel(x, y) != 0x0000FF for x in range(200, 300, 3) for y in range(234, 260, 3)]
@@ -130,6 +160,13 @@ try:
     under = u.GetAncestor(u.WindowFromPoint(wt.POINT(ox + 80, oy + 80)), 2)
     check("clique atravessa", under, u.GetAncestor(tgt, 2))
 
+    ovp = pk.Overlay("OVERLAY target", foreground_only=False, partial=True); ovp.begin()
+    check("titulo parcial", ovp.size, ov.size)
+    del ovp
+    try:
+        pk.Overlay("nada_assim_xyz", partial=True); check("parcial inexistente", "sem excecao", "RuntimeError")
+    except RuntimeError as e:
+        check("parcial inexistente", "RuntimeError", "RuntimeError"); print("        ->", e)
     pid = wt.DWORD()
     u.GetWindowThreadProcessId(tgt, ctypes.byref(pid))
     ov2 = pk.Overlay(pid.value, foreground_only=False); ov2.begin()
@@ -144,6 +181,10 @@ try:
     mine = tk.Tk(); mine.title("peekmem outra janela"); mine.geometry("200x100+900+200")
     mine.update(); time.sleep(0.3)
     other = u.FindWindowW(None, "peekmem outra janela")
+    try:  # alvo e "outra janela" contem "peekmem o"
+        pk.Overlay("peekmem o", partial=True); check("parcial ambiguo", "sem excecao", "RuntimeError")
+    except RuntimeError as e:
+        check("parcial ambiguo", "matches" in str(e), True)
     ovf = pk.Overlay(TITLE)
     hovf = None
     for h in all_overlays():

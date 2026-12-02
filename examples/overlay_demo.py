@@ -13,26 +13,11 @@ GAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mini_game.py")
 SIGNATURE = struct.pack("<QQ", 0x1122334455667788, 0x99AABBCCDDEEFF01).hex(" ")
 COUNT_OFFSET, ENTITIES_OFFSET, ENTITY_SIZE = 16, 20, 12
 
-
-def find_world(proc):
-    """Procura a assinatura nas regioes de leitura e escrita."""
-    for start, size, prot in proc.regions():
-        if prot != "rw-":
-            continue
-        try:
-            hit = proc.aob_scan(SIGNATURE, start, size)
-        except pk.MemoryError:
-            continue  # o alvo liberou a regiao depois do regions()
-        if hit is not None:
-            return hit
-    return None
-
-
 game = subprocess.Popen([sys.executable, GAME], stdout=subprocess.PIPE, text=True)
 try:
     pid = int(game.stdout.readline())
     proc = pk.Process(pid)
-    world = find_world(proc)
+    world = proc.aob_scan_regions(SIGNATURE, "rw-")
     if world is None:
         sys.exit("assinatura nao encontrada")
     count = proc.read_u32(world + COUNT_OFFSET)

@@ -94,6 +94,7 @@ proc.write_vec3(addr, (x, y, z))
 proc.aob_scan("48 8B 05 ?? ?? ?? ??", start, size)   # -> int | None
 proc.aob_scan_all("48 8B 05", start, size)           # -> list[int]
 proc.aob_scan_module("client.dll", "48 8B 05")       # -> int | None
+proc.aob_scan_regions("48 8B 05", "rw-")             # -> int | None (processo inteiro)
 
 # regioes legiveis
 proc.regions()            # -> list[(inicio, tamanho, "rwx")]
@@ -161,15 +162,16 @@ e `aob_scan_module(modulo, padrao) -> int | None`.
   (anônimo) fica de fora.
 
 ### 5.4 Overlay — FEITO, 0.2.0 (2026-12-02)
-`pk.Overlay(titulo_ou_pid, foreground_only=True)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
+`pk.Overlay(titulo_ou_pid, foreground_only=True, partial=False)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
 DirectComposition (`src/overlay.rs`), com o crate `windows` só no Windows. A
 janela fica fora da barra de tarefas e do Alt+Tab, não recebe foco e o clique
 atravessa. No Linux, `Overlay(...)` levanta `NotImplementedError`.
 
-API: `begin`, `end`, `size`, `rect`, `line`, `circle`, `text` (com `font`). Se a GPU
+API: `begin`, `end`, `size`, `rect`, `line`, `circle`, `text` (com `font`),
+`load_image` e `image` (decodificadas pelo WIC; imagens não são descarregadas). Se a GPU
 cair, é recriada sozinha; se não voltar em 5 s, vira erro.
 
-Testes: `tests/overlay_test.py` (32 casos, confere pixels na tela) e
+Testes: `tests/overlay_test.py` (42 casos, confere pixels na tela) e
 `cargo test --no-default-features -- --ignored` (recuperação da GPU, com a queda
 simulada). Os dois precisam de desktop e ficam fora da CI.
 
@@ -183,7 +185,6 @@ quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
 | Início | 56–63 ms | 185–215 ms |
 | Tamanho instalado | 0,29 MB | 5,7 MB |
 
-Falta: imagens, título parcial.
 Limite: não aparece sobre tela cheia exclusiva.
 
 ---

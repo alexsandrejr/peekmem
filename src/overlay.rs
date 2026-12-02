@@ -8,6 +8,8 @@
 //! GIL liberado durante o desenho e a espera do vsync.
 
 use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -24,6 +26,8 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::*;
@@ -34,6 +38,8 @@ const CLASS: PCWSTR = w!("peekmem_overlay");
 const GPU_RETRY: Duration = Duration::from_secs(5);
 /// Teto do cache de fontes (tamanho animado criaria formatos sem fim).
 const MAX_FORMATS: usize = 64;
+/// Maior lado de imagem que toda GPU com Direct3D 11 aceita.
+const MAX_IMAGE: u32 = 16384;
 
 fn os_err(e: windows::core::Error) -> PyErr {
     PyRuntimeError::new_err(format!("overlay failed: {e}"))
@@ -60,11 +66,65 @@ enum Cmd {
     Rect { r: D2D_RECT_F, color: u32, thickness: f32, fill: bool },
     Line { a: D2D_POINT_2F, b: D2D_POINT_2F, color: u32, thickness: f32 },
     Circle { e: D2D1_ELLIPSE, color: u32, thickness: f32, fill: bool },
+    Image { id: usize, r: D2D_RECT_F, opacity: f32 },
     Text { x: f32, y: f32, text: Vec<u16>, color: u32, size: f32, font: String },
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+/// Imagem decodificada (BGRA pre-multiplicado), fora da GPU.
+struct Image {
+    w: u32,
+    h: u32,
+    pixels: Vec<u8>,
+}
+
+impl Image {
+    /// Decodifica PNG, JPEG, BMP etc. com os codecs do Windows.
+    fn load(path: &Path) -> Result<Self> {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            // COM pronto sem mudar o modo da thread do usuario.
+            let mta = CoIncrementMTAUsage()?;
+            let res = Self::decode(PCWSTR(wide.as_ptr()));
+            let _ = CoDecrementMTAUsage(mta);
+            res
+        }
+    }
+
+    unsafe fn decode(path: PCWSTR) -> Result<Self> {
+        unsafe {
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let frame = wic
+                .CreateDecoderFromFilename(path, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?
+                .GetFrame(0)?;
+            let conv = wic.CreateFormatConverter()?;
+            conv.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )?;
+            let (mut w, mut h) = (0, 0);
+            conv.GetSize(&mut w, &mut h)?;
+            if w > MAX_IMAGE || h > MAX_IMAGE {
+                return Err(E_INVALIDARG.into());
+            }
+            let n = w as usize * h as usize * 4; // no maximo 1 GB
+            let mut pixels = Vec::new();
+            pixels
+                .try_reserve_exact(n)
+                .map_err(|_| windows::core::Error::from(E_OUTOFMEMORY))?;
+            pixels.resize(n, 0);
+            conv.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+            Ok(Self { w, h, pixels })
+        }
+    }
 }
 
 /// Tudo que depende da GPU: pode ser jogado fora e recriado se ela cair.
@@ -73,6 +133,8 @@ struct Gpu {
     ctx: ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
     size: (i32, i32),
+    /// Imagens ja enviadas pra GPU, por id.
+    bitmaps: HashMap<usize, ID2D1Bitmap1>,
     // O compositor para de mostrar a janela se estes forem soltos.
     _dcomp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
 }
@@ -109,7 +171,14 @@ impl Gpu {
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;
             dcomp.Commit()?;
-            Ok(Self { swap, ctx, brush, size: (0, 0), _dcomp: (dcomp, target, visual) })
+            Ok(Self {
+                swap,
+                ctx,
+                brush,
+                size: (0, 0),
+                bitmaps: HashMap::new(),
+                _dcomp: (dcomp, target, visual),
+            })
         }
     }
 
@@ -138,6 +207,48 @@ impl Gpu {
             self.ctx.SetTarget(&bmp);
         }
         self.size = (w, h);
+        Ok(())
+    }
+
+    unsafe fn render(
+        &mut self,
+        cmds: &[Cmd],
+        formats: &[IDWriteTextFormat],
+        images: &[Image],
+    ) -> Result<()> {
+        unsafe {
+            for c in cmds {
+                if let Cmd::Image { id, .. } = c {
+                    self.upload(*id, &images[*id])?;
+                }
+            }
+            self.draw(cmds, formats)
+        }
+    }
+
+    /// Envia a imagem pra GPU, se ainda nao foi.
+    unsafe fn upload(&mut self, id: usize, img: &Image) -> Result<()> {
+        if self.bitmaps.contains_key(&id) {
+            return Ok(());
+        }
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let bmp = unsafe {
+            self.ctx.CreateBitmap(
+                D2D_SIZE_U { width: img.w, height: img.h },
+                Some(img.pixels.as_ptr().cast()),
+                img.w * 4,
+                &props,
+            )?
+        };
+        self.bitmaps.insert(id, bmp);
         Ok(())
     }
 
@@ -170,6 +281,14 @@ impl Gpu {
                         brush.SetColor(&color_f(*color));
                         ctx.DrawLine(*a, *b, brush, *thickness, None);
                     }
+                    Cmd::Image { id, r, opacity } => ctx.DrawBitmap(
+                        &self.bitmaps[id], // enviado por upload() antes
+                        Some(r),
+                        *opacity,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    ),
                     Cmd::Text { x, y, text, color, .. } => {
                         brush.SetColor(&color_f(*color));
                         let area = D2D_RECT_F { left: *x, top: *y, right: x + 1e5, bottom: y + 1e5 };
@@ -204,6 +323,28 @@ fn is_device_lost(e: &windows::core::Error) -> bool {
         DXGI_ERROR_DRIVER_INTERNAL_ERROR,
     ]
     .contains(&e.code())
+}
+
+/// Janelas visiveis cujo titulo contem `part`, sem diferenciar maiusculas.
+fn windows_by_title(part: &str) -> Vec<(String, HWND)> {
+    unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let out = &mut *(lp.0 as *mut Vec<(String, HWND)>);
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(h, &mut buf);
+            if n > 0 && IsWindowVisible(h).as_bool() {
+                out.push((String::from_utf16_lossy(&buf[..n as usize]), h));
+            }
+        }
+        TRUE
+    }
+    let mut all: Vec<(String, HWND)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut all as *mut _ as isize));
+    }
+    let part = part.to_lowercase();
+    all.retain(|(t, _)| t.to_lowercase().contains(&part));
+    all
 }
 
 /// Maior janela visivel e sem dono de um processo.
@@ -256,6 +397,8 @@ struct Inner {
     dwrite: IDWriteFactory,
     /// Formato de texto por fonte e tamanho (bits do f32).
     formats: HashMap<(String, u32), IDWriteTextFormat>,
+    /// O id devolvido por load_image e o indice aqui.
+    images: Vec<Image>,
     cmds: Vec<Cmd>,
 }
 
@@ -309,6 +452,7 @@ impl Inner {
                 lost_since: None,
                 dwrite,
                 formats: HashMap::new(),
+                images: Vec::new(),
                 cmds: Vec::new(),
             };
             me.gpu = Some(Gpu::new(hwnd)?);
@@ -438,8 +582,8 @@ impl Inner {
                 formats.push(self.format(font, *size)?);
             }
         }
-        match &self.gpu {
-            Some(gpu) if self.visible => match unsafe { gpu.draw(&cmds, &formats) } {
+        match &mut self.gpu {
+            Some(gpu) if self.visible => match unsafe { gpu.render(&cmds, &formats, &self.images) } {
                 Ok(()) => {
                     self.lost_since = None;
                     Ok(())
@@ -525,12 +669,24 @@ impl Overlay {
 
 #[pymethods]
 impl Overlay {
-    /// Overlay sobre uma janela: titulo exato (str) ou PID (int).
+    /// Overlay sobre uma janela: titulo (str) ou PID (int). Com `partial`, basta
+    /// um pedaco do titulo, desde que so uma janela o tenha.
     #[new]
-    #[pyo3(signature = (target, foreground_only = true))]
-    fn new(target: Target, foreground_only: bool) -> PyResult<Self> {
+    #[pyo3(signature = (target, foreground_only = true, partial = false))]
+    fn new(target: Target, foreground_only: bool, partial: bool) -> PyResult<Self> {
         let (found, what) = match target {
             Target::Pid(pid) => (window_of_pid(pid), format!("no visible window for pid {pid}")),
+            Target::Title(t) if partial => {
+                let hits = windows_by_title(&t);
+                if hits.len() > 1 {
+                    let titles: Vec<&str> = hits.iter().map(|(t, _)| t.as_str()).collect();
+                    return Err(PyRuntimeError::new_err(format!(
+                        "{t:?} matches {} windows: {titles:?}",
+                        hits.len()
+                    )));
+                }
+                (hits.first().map(|(_, h)| *h), format!("no window title contains {t:?}"))
+            }
             Target::Title(t) => {
                 let wide: Vec<u16> = t.encode_utf16().chain([0]).collect();
                 // O codigo de erro do FindWindowW nao diz nada util aqui.
@@ -606,6 +762,35 @@ impl Overlay {
         self.push(Cmd::Circle { e, color, thickness, fill })
     }
 
+    /// Carrega uma imagem (PNG, JPEG, BMP...) e devolve o id usado em `image`.
+    fn load_image(&mut self, path: PathBuf) -> PyResult<usize> {
+        self.check()?;
+        let img = Image::load(&path).map_err(|e| {
+            PyRuntimeError::new_err(format!("cannot load image {}: {e}", path.display()))
+        })?;
+        self.inner.images.push(img);
+        Ok(self.inner.images.len() - 1)
+    }
+
+    /// Sem `w`/`h`, usa o tamanho original da imagem.
+    #[pyo3(signature = (id, x, y, w = None, h = None, opacity = 1.0))]
+    fn image(
+        &mut self,
+        id: usize,
+        x: f32,
+        y: f32,
+        w: Option<f32>,
+        h: Option<f32>,
+        opacity: f32,
+    ) -> PyResult<()> {
+        let Some(img) = self.inner.images.get(id) else {
+            return Err(PyValueError::new_err(format!("unknown image id: {id}")));
+        };
+        let (w, h) = (w.unwrap_or(img.w as f32), h.unwrap_or(img.h as f32));
+        let r = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        self.push(Cmd::Image { id, r, opacity: opacity.clamp(0.0, 1.0) })
+    }
+
     /// Se a fonte nao existir, o Windows usa uma substituta.
     #[pyo3(signature = (x, y, text, size = 14.0, color = 0xFFFF_FFFF, font = "Segoe UI"))]
     fn text(
@@ -651,14 +836,22 @@ mod tests {
             )
             .unwrap();
             let mut ov = Inner::new(target, false).unwrap();
-            ov.flush().unwrap();
+            ov.images.push(Image { w: 2, h: 2, pixels: vec![255; 16] });
+            let draw_image = |ov: &mut Inner| {
+                let r = D2D_RECT_F { left: 0.0, top: 0.0, right: 9.0, bottom: 9.0 };
+                ov.cmds.push(Cmd::Image { id: 0, r, opacity: 1.0 });
+                ov.flush().unwrap();
+            };
+            draw_image(&mut ov);
+            assert_eq!(ov.gpu.as_ref().unwrap().bitmaps.len(), 1);
 
             ov.gpu_failed(DXGI_ERROR_DEVICE_REMOVED.into()).unwrap();
             assert!(ov.gpu.is_none());
             ov.flush().unwrap(); // sem GPU: nao quebra
             assert!(ov.follow().unwrap());
             assert_eq!(ov.gpu.as_ref().unwrap().size, (64, 64));
-            ov.flush().unwrap();
+            draw_image(&mut ov); // a imagem volta sozinha
+            assert_eq!(ov.gpu.as_ref().unwrap().bitmaps.len(), 1);
             assert!(ov.lost_since.is_none());
 
             // Outro erro nao e engolido.

@@ -96,6 +96,12 @@ try:
     check("scan modulo: adiante", hit is not None and hit <= want and p.read_bytes(hit, 32) == pat, True)
     check("scan modulo: ausente", p.aob_scan_module(MODULE, hexa(os.urandom(24))), None)
 
+    SIG = hexa(bytes.fromhex("8877665544332211" "01ffeeddccbbaa99"))
+    check("scan regioes", p.aob_scan_regions(SIG), a["sig"])
+    check("scan regioes rw-", p.aob_scan_regions(SIG, "rw-"), a["sig"])
+    check("scan regioes r-x", p.aob_scan_regions(SIG, "r-x"), None)
+    check("scan regioes ausente", p.aob_scan_regions(hexa(os.urandom(24))), None)
+
     print("\n-- escrita (o alvo precisa VER a mudanca) --")
     p.write_f32(a["f32"], 999.5)
     check("write_f32 relido", round(p.read_f32(a["f32"]), 3), 999.5)
@@ -120,6 +126,7 @@ try:
                      ("read_string > isize", lambda: p.read_string(a["text"], 2**63)),
                      ("aob_scan gigante",  lambda: p.aob_scan("90", a["patt"], 2**60)),
                      ("aob_scan_all gigante", lambda: p.aob_scan_all("90", a["patt"], 2**60)),
+                     ("prot invalida",     lambda: p.aob_scan_regions("90", "abc")),
                      ("scan modulo ausente", lambda: p.aob_scan_module("nope.dll", "90")),
                      ("batch c/ invalido", lambda: p.read_batch([a["i32"], 0x10, 0x20], 4)),
                      ("batch fim do espaco", lambda: p.read_batch([2**64-2, 2**64-1], 4)),
@@ -139,6 +146,12 @@ try:
         check("pid inexistente", "MemoryError", "MemoryError")
 
     check("pid_by_name(None)", pk.pid_by_name("nao_existe_xyz"), None)
+    proc.terminate(); proc.wait(); time.sleep(0.3)
+    try:
+        p.aob_scan_regions(SIG); check("processo morto", "sem excecao", "MemoryError")
+    except pk.MemoryError as e:
+        check("processo morto", "MemoryError", "MemoryError")
+        print(f"        -> {e}")
 finally:
     proc.terminate(); proc.wait()
 
