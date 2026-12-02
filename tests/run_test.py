@@ -102,6 +102,21 @@ try:
     check("scan regioes r-x", p.aob_scan_regions(SIG, "r-x"), None)
     check("scan regioes ausente", p.aob_scan_regions(hexa(os.urandom(24))), None)
 
+    MANY = hexa(bytes.fromhex("78695a4b3c2d1e0f" "f0e1d2c3b4a59687"))
+    copies = [a["many"], a["many"] + 16, a["many"] + 32]
+    check("scan regioes all", p.aob_scan_regions_all(MANY), copies)
+    check("scan regioes all rw-", p.aob_scan_regions_all(MANY, "rw-"), copies)
+    check("scan regioes all ausente", p.aob_scan_regions_all(hexa(os.urandom(24))), [])
+    allmod = p.aob_scan_module_all(MODULE, hexa(magic))
+    check("scan modulo all", allmod[0] == base and all(p.read_bytes(x, 16) == magic for x in allmod), True)
+    check("scan modulo all ausente", p.aob_scan_module_all(MODULE, hexa(os.urandom(24))), [])
+
+    print("\n-- listas --")
+    check("list_processes", (a["pid"], "python.exe") in [(i, n.lower()) for i, n in pk.list_processes()], True)
+    mods = p.list_modules()
+    check("list_modules", [b for n, b, _ in mods if n.lower() == MODULE], [base])
+    check("list_modules tamanhos", all(b > 0 and s > 0 for _, b, s in mods), True)
+
     print("\n-- escrita (o alvo precisa VER a mudanca) --")
     p.write_f32(a["f32"], 999.5)
     check("write_f32 relido", round(p.read_f32(a["f32"]), 3), 999.5)
@@ -120,12 +135,30 @@ try:
     p.write_bytes(a["patt"]+1, b"\xAA\xBB\xCC")
     check("write_bytes", p.read_bytes(a["patt"]+1, 3), b"\xAA\xBB\xCC")
 
+    w = a["wbuf"]
+    p.write_batch([(w, b"AB"), (w + 2, b"CD"), (w + 10, b"XY"), (w, b"Z"), (w + 20, b"")])  # colados, buraco, repetido
+    check("write_batch", p.read_bytes(w, 12), b"ZBCD\0\0\0\0\0\0XY")
+    p.write_batch([])
+    p.write_string(w + 30, "olá")
+    check("write_string", p.read_string(w + 30), "olá")
+    p.write_string(w + 30, "XX", nul=False)
+    check("write_string sem NUL", p.read_string(w + 30), "XXá")
+    try:
+        p.write_batch([(w + 40, b"ok"), (0x10, b"no"), (w + 44, b"??")])
+        check("write_batch c/ invalido", "sem excecao", "MemoryError")
+    except pk.MemoryError as e:
+        check("write_batch c/ invalido", "0x0000000000000010" in str(e), True)
+        check("write_batch para no erro", (p.read_bytes(w + 40, 2), p.read_bytes(w + 44, 2)), (b"ok", b"\0\0"))
+
     print("\n-- erros nao sao silenciosos --")
     for name, fn in [("endereco invalido", lambda: p.read_i32(0x10)),
                      ("read_string gigante", lambda: p.read_string(a["text"], 2**60)),
                      ("read_string > isize", lambda: p.read_string(a["text"], 2**63)),
                      ("aob_scan gigante",  lambda: p.aob_scan("90", a["patt"], 2**60)),
                      ("aob_scan_all gigante", lambda: p.aob_scan_all("90", a["patt"], 2**60)),
+                     ("_all generico demais", lambda: p.aob_scan_regions_all("00")),
+                     ("_all prot invalida", lambda: p.aob_scan_regions_all("90", "abc")),
+                     ("_all modulo ausente", lambda: p.aob_scan_module_all("nope.dll", "90")),
                      ("prot invalida",     lambda: p.aob_scan_regions("90", "abc")),
                      ("scan modulo ausente", lambda: p.aob_scan_module("nope.dll", "90")),
                      ("batch c/ invalido", lambda: p.read_batch([a["i32"], 0x10, 0x20], 4)),

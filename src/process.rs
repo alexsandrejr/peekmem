@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::PyBytes;
 
 use crate::error::err_msg;
@@ -35,6 +36,20 @@ fn zeroed(n: usize) -> PyResult<Vec<u8>> {
             return Err(fail());
         }
         Ok(Vec::from_raw_parts(p, n, n))
+    }
+}
+
+/// Tamanho do bloco dos scans grandes.
+const CHUNK: usize = 4 * 1024 * 1024;
+/// Teto de resultados dos scans `_all` de modulo e de regioes.
+const MAX_MATCHES: usize = 1_000_000;
+
+fn check_prot(prot: Option<&str>) -> PyResult<()> {
+    match prot {
+        Some(p) if !["r--", "rw-", "r-x", "rwx"].contains(&p) => {
+            Err(err_msg(format!("invalid protection: {p:?} (use r--, rw-, r-x or rwx)")))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -80,13 +95,60 @@ impl Process {
     }
 
     fn module_range(&self, name: &str) -> PyResult<(usize, usize)> {
-        raw::module_range(&self.handle, self.pid, name)
+        raw::modules(self.pid)?
+            .into_iter()
+            .find(|(m, ..)| m.eq_ignore_ascii_case(name))
+            .map(|(_, base, size)| (base, size))
             .ok_or_else(|| err_msg(format!("module {name:?} not found in pid {}", self.pid)))
+    }
+
+    /// Regioes legiveis [inicio, fim) de um modulo.
+    fn module_parts(&self, module: &str) -> PyResult<Vec<(usize, usize)>> {
+        let (base, size) = self.module_range(module)?;
+        Ok(raw::regions(&self.handle)?
+            .into_iter()
+            .map(|(start, len, _)| (start.max(base), (start + len).min(base + size)))
+            .filter(|(s, e)| s < e)
+            .collect())
+    }
+
+    /// Regioes legiveis [inicio, fim) do processo, filtradas por protecao.
+    fn region_parts(&self, prot: Option<&str>) -> PyResult<Vec<(usize, usize)>> {
+        Ok(raw::regions(&self.handle)?
+            .into_iter()
+            .filter(|(_, _, p)| prot.is_none_or(|want| want == p.as_str()))
+            .map(|(start, len, _)| (start, start + len))
+            .collect())
+    }
+
+    /// Pular regioes e normal, mas se o processo morreu isso e um erro.
+    fn check_alive(&self, skipped: bool) -> PyResult<()> {
+        if skipped && raw::regions(&self.handle)?.is_empty() {
+            return Err(err_msg(format!("process {} is gone", self.pid)));
+        }
+        Ok(())
+    }
+
+    /// Todos os matches de [start, end). `full` avisa que o erro foi passar do teto
+    /// `room`, e nao falha de leitura.
+    fn collect_span(
+        &self,
+        pat: &Pattern,
+        start: usize,
+        end: usize,
+        room: usize,
+        full: &mut bool,
+    ) -> PyResult<Vec<usize>> {
+        let mut read_failed = false;
+        let res = pat.find_all_chunked(start, end - start, CHUNK, room, |a, buf| {
+            raw::read(&self.handle, a, buf).inspect_err(|_| read_failed = true)
+        });
+        *full = res.is_err() && !read_failed;
+        res
     }
 
     /// Scan de [start, end) em blocos, pra limitar a memoria usada.
     fn scan_span(&self, pat: &Pattern, start: usize, end: usize) -> PyResult<Option<usize>> {
-        const CHUNK: usize = 4 * 1024 * 1024;
         pat.find_chunked(start, end - start, CHUNK, |a, buf| raw::read(&self.handle, a, buf))
     }
 
@@ -117,7 +179,7 @@ impl Process {
     /// Abre por nome do executavel: `Process.from_name("game.exe")`.
     #[staticmethod]
     pub fn from_name(name: &str) -> PyResult<Self> {
-        let pid = raw::pid_by_name(name)
+        let pid = raw::pid_by_name(name)?
             .ok_or_else(|| err_msg(format!("process {name:?} not found")))?;
         Self::new(pid)
     }
@@ -163,6 +225,38 @@ impl Process {
             .chunks_exact(4)
             .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
             .collect())
+    }
+
+    /// Escreve varios `(endereco, bytes)`, na ordem. Itens seguidos e colados viram
+    /// uma escrita so. Nao e atomico: se um falhar, os anteriores ja foram escritos.
+    fn write_batch(&self, py: Python<'_>, items: Vec<(usize, PyBackedBytes)>) -> PyResult<()> {
+        py.detach(|| {
+            let mut buf: Vec<u8> = Vec::new();
+            let mut i = 0;
+            while i < items.len() {
+                let (start, first) = &items[i];
+                let mut end = start.checked_add(first.len());
+                let mut j = i + 1;
+                while j < items.len() && end == Some(items[j].0) {
+                    end = items[j].0.checked_add(items[j].1.len());
+                    j += 1;
+                }
+                let group = &items[i..j];
+                i = j;
+                if group.len() > 1 {
+                    buf.clear();
+                    group.iter().for_each(|(_, d)| buf.extend_from_slice(d));
+                    if raw::write(&self.handle, *start, &buf).is_ok() {
+                        continue;
+                    }
+                }
+                // Grupo de 1, ou o grupo falhou: um a um, com o endereco exato no erro.
+                for (addr, data) in group.iter().filter(|(_, d)| !d.is_empty()) {
+                    raw::write(&self.handle, *addr, data)?;
+                }
+            }
+            Ok(())
+        })
     }
 
     // -------------------------------------------- inteiros/floats ---
@@ -224,6 +318,17 @@ impl Process {
         Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
     }
 
+    /// Escreve `text` em UTF-8, com o NUL final se `nul`. Quem chama garante que
+    /// cabe no buffer do alvo.
+    #[pyo3(signature = (address, text, nul = true))]
+    fn write_string(&self, address: usize, text: &str, nul: bool) -> PyResult<()> {
+        let mut data = text.as_bytes().to_vec();
+        if nul {
+            data.push(0);
+        }
+        raw::write(&self.handle, address, &data)
+    }
+
     /// Resolve cadeia de ponteiros: segue todos os offsets menos o ultimo,
     /// que e somado ao endereco final.
     ///
@@ -263,6 +368,11 @@ impl Process {
             .unwrap()
             .insert(name.to_string(), base);
         Ok(base)
+    }
+
+    /// Modulos carregados: lista de (nome, base, tamanho).
+    fn list_modules(&self) -> PyResult<Vec<(String, usize, usize)>> {
+        raw::modules(self.pid)
     }
 
     /// Limpa o cache de modulos (apos reload de DLL, por exemplo).
@@ -331,18 +441,31 @@ impl Process {
     ) -> PyResult<Option<usize>> {
         let pat = Pattern::parse(pattern)?;
         py.detach(|| {
-            let (base, size) = self.module_range(module)?;
-            let parts = raw::regions(&self.handle)?
-                .into_iter()
-                .map(|(start, len, _)| (start.max(base), (start + len).min(base + size)))
-                .filter(|(s, e)| s < e);
-            for (s, e) in merge_spans(parts) {
+            for (s, e) in merge_spans(self.module_parts(module)?.into_iter()) {
                 let hit = self.scan_span(&pat, s, e)?;
                 if hit.is_some() {
                     return Ok(hit);
                 }
             }
             Ok(None)
+        })
+    }
+
+    /// Todos os enderecos que casam dentro de um modulo.
+    fn aob_scan_module_all(
+        &self,
+        py: Python<'_>,
+        module: &str,
+        pattern: &str,
+    ) -> PyResult<Vec<usize>> {
+        let pat = Pattern::parse(pattern)?;
+        py.detach(|| {
+            let mut out = Vec::new();
+            for (s, e) in merge_spans(self.module_parts(module)?.into_iter()) {
+                let room = MAX_MATCHES - out.len();
+                out.extend(self.collect_span(&pat, s, e, room, &mut false)?);
+            }
+            Ok(out)
         })
     }
 
@@ -358,15 +481,9 @@ impl Process {
         prot: Option<&str>,
     ) -> PyResult<Option<usize>> {
         let pat = Pattern::parse(pattern)?;
-        if let Some(p) = prot.filter(|p| !["r--", "rw-", "r-x", "rwx"].contains(p)) {
-            return Err(err_msg(format!("invalid protection: {p:?} (use r--, rw-, r-x or rwx)")));
-        }
+        check_prot(prot)?;
         py.detach(|| {
-            let parts: Vec<(usize, usize)> = raw::regions(&self.handle)?
-                .into_iter()
-                .filter(|(_, _, p)| prot.is_none_or(|want| want == p.as_str()))
-                .map(|(start, len, _)| (start, start + len))
-                .collect();
+            let parts = self.region_parts(prot)?;
             let mut skipped = false;
             for (s, e) in merge_spans(parts.iter().copied()) {
                 let mut hit = self.scan_span(&pat, s, e);
@@ -385,11 +502,47 @@ impl Process {
                     return Ok(Some(found));
                 }
             }
-            // Pular regioes e normal, mas se o processo morreu isso e um erro.
-            if skipped && raw::regions(&self.handle)?.is_empty() {
-                return Err(err_msg(format!("process {} is gone", self.pid)));
-            }
+            self.check_alive(skipped)?;
             Ok(None)
+        })
+    }
+
+    /// Todos os enderecos que casam; mesmas regras de `aob_scan_regions`.
+    #[pyo3(signature = (pattern, prot = None))]
+    fn aob_scan_regions_all(
+        &self,
+        py: Python<'_>,
+        pattern: &str,
+        prot: Option<&str>,
+    ) -> PyResult<Vec<usize>> {
+        let pat = Pattern::parse(pattern)?;
+        check_prot(prot)?;
+        py.detach(|| {
+            let parts = self.region_parts(prot)?;
+            let mut out: Vec<usize> = Vec::new();
+            let mut skipped = false;
+            for (s, e) in merge_spans(parts.iter().copied()) {
+                let mut full = false;
+                let room = MAX_MATCHES - out.len();
+                match self.collect_span(&pat, s, e, room, &mut full) {
+                    Ok(hits) => out.extend(hits),
+                    Err(err) if full => return Err(err),
+                    Err(_) => {
+                        // Algo sumiu no meio: tenta cada regiao do trecho sozinha.
+                        skipped = true;
+                        for &(a, b) in parts.iter().filter(|(a, b)| *a >= s && *b <= e) {
+                            let room = MAX_MATCHES - out.len();
+                            match self.collect_span(&pat, a, b, room, &mut full) {
+                                Ok(hits) => out.extend(hits),
+                                Err(err) if full => return Err(err),
+                                Err(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+            self.check_alive(skipped)?;
+            Ok(out)
         })
     }
 

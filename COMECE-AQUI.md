@@ -7,7 +7,7 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
-**Estado:** núcleo completo e validado ponta a ponta no Windows — 52/52 testes
+**Estado:** núcleo completo e validado ponta a ponta no Windows — 68/68 testes
 funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
@@ -31,6 +31,9 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **Só Windows (02/12/2026):** o suporte a Linux foi removido na 0.4.0 (branch
 `windows-only`, ainda não lançada). A 0.3.0 é a última com Linux.
+
+**0.5.0 (branch `v0.5`, ainda não lançada):** `write_batch`, `write_string`, scans
+`_all` de módulo e de regiões, `list_processes`, `list_modules` e `text_size`.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -67,7 +70,7 @@ pip install --force-reinstall --find-links target/wheels peekmem
 python tests/run_test.py
 ```
 
-Resultado esperado: `RESULTADO: 52 passaram, 0 falharam`.
+Resultado esperado: `RESULTADO: 68 passaram, 0 falharam`.
 
 ### 3. Se der erro
 
@@ -141,7 +144,7 @@ peekmem/
 │   ├── scan.rs         <- AOB scan com SIMD + testes unitários
 │   └── error.rs        <- peekmem.MemoryError
 └── tests/
-    ├── run_test.py     <- teste funcional (52 casos)
+    ├── run_test.py     <- teste funcional (68 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
     └── README.md
 ```

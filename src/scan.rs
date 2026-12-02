@@ -98,16 +98,18 @@ impl Pattern {
         None
     }
 
-    /// Primeiro endereco que casa em [start, start+size), lendo em blocos de
-    /// `chunk` bytes. Blocos vizinhos se sobrepoem em `len - 1` bytes, entao um
-    /// match partido na fronteira nao se perde.
-    pub fn find_chunked(
+    /// Le [start, start+size) em blocos de `chunk` bytes e entrega cada um a
+    /// `visit(endereco, bytes)`, que devolve true pra parar. Blocos vizinhos se
+    /// sobrepoem em `len - 1` bytes: um match partido na fronteira nao se perde, e
+    /// nenhum aparece em dois blocos.
+    fn each_chunk(
         &self,
         start: usize,
         size: usize,
         chunk: usize,
         mut read: impl FnMut(usize, &mut [u8]) -> PyResult<()>,
-    ) -> PyResult<Option<usize>> {
+        mut visit: impl FnMut(usize, &[u8]) -> PyResult<bool>,
+    ) -> PyResult<()> {
         let plen = self.len();
         let chunk = chunk.max(plen);
         let mut buf = vec![0u8; chunk.min(size)];
@@ -115,12 +117,49 @@ impl Pattern {
         while size - off >= plen {
             let n = chunk.min(size - off);
             read(start + off, &mut buf[..n])?;
-            if let Some(hit) = self.find(&buf[..n]) {
-                return Ok(Some(start + off + hit));
+            if visit(start + off, &buf[..n])? {
+                break;
             }
             off += n - (plen - 1);
         }
-        Ok(None)
+        Ok(())
+    }
+
+    /// Primeiro endereco que casa em [start, start+size).
+    pub fn find_chunked(
+        &self,
+        start: usize,
+        size: usize,
+        chunk: usize,
+        read: impl FnMut(usize, &mut [u8]) -> PyResult<()>,
+    ) -> PyResult<Option<usize>> {
+        let mut hit = None;
+        self.each_chunk(start, size, chunk, read, |addr, buf| {
+            hit = self.find(buf).map(|off| addr + off);
+            Ok(hit.is_some())
+        })?;
+        Ok(hit)
+    }
+
+    /// Todos os enderecos que casam em [start, start+size). Mais de `max` e erro:
+    /// um padrao generico demais encheria a memoria.
+    pub fn find_all_chunked(
+        &self,
+        start: usize,
+        size: usize,
+        chunk: usize,
+        max: usize,
+        read: impl FnMut(usize, &mut [u8]) -> PyResult<()>,
+    ) -> PyResult<Vec<usize>> {
+        let mut out = Vec::new();
+        self.each_chunk(start, size, chunk, read, |addr, buf| {
+            out.extend(self.find_all(buf).into_iter().map(|off| addr + off));
+            if out.len() > max {
+                return Err(err_msg("too many matches: use a more specific pattern"));
+            }
+            Ok(false)
+        })?;
+        Ok(out)
     }
 
     /// Todos os offsets que casam.
@@ -183,6 +222,22 @@ mod tests {
                 });
                 assert_eq!(got.unwrap(), Some(base + 16), "chunk {chunk}");
             }
+        }
+    }
+
+    #[test]
+    fn find_all_chunked_has_no_gaps_or_duplicates() {
+        let hay = b"abaXababaYaba";
+        let p = Pattern::parse("61 62 61").unwrap(); // "aba", com sobreposicao
+        let want = p.find_all(hay);
+        assert_eq!(want, vec![0, 4, 6, 10]);
+        for chunk in 1..=20 {
+            let read = |a: usize, b: &mut [u8]| {
+                b.copy_from_slice(&hay[a..][..b.len()]);
+                Ok(())
+            };
+            assert_eq!(p.find_all_chunked(0, hay.len(), chunk, 9, read).unwrap(), want);
+            assert!(p.find_all_chunked(0, hay.len(), chunk, 3, read).is_err());
         }
     }
 

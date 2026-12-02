@@ -94,6 +94,12 @@ proc.aob_scan("48 8B 05 ?? ?? ?? ??", start, size)   # -> int | None
 proc.aob_scan_all("48 8B 05", start, size)           # -> list[int]
 proc.aob_scan_module("client.dll", "48 8B 05")       # -> int | None
 proc.aob_scan_regions("48 8B 05", "rw-")             # -> int | None (processo inteiro)
+proc.aob_scan_module_all(...) / aob_scan_regions_all(...)   # -> list[int], ate 1 milhao
+
+proc.write_batch([(addr, b"..."), ...])              # nao atomico
+proc.write_string(addr, "texto", nul=True)
+proc.list_modules()       # -> list[(nome, base, tamanho)]
+pk.list_processes()       # -> list[(pid, nome)]
 
 # regioes legiveis
 proc.regions()            # -> list[(inicio, tamanho, "rwx")]
@@ -167,9 +173,9 @@ API: `begin`, `end`, `size`, `rect`, `line`, `circle`, `text` (com `font`),
 `load_image` e `image` (decodificadas pelo WIC; imagens não são descarregadas). Se a GPU
 cair, é recriada sozinha; se não voltar em 5 s, vira erro.
 
-Testes: `tests/overlay_test.py` (42 casos, confere pixels na tela) e
+Testes: `tests/overlay_test.py` (47 casos, confere pixels na tela) e
 `cargo test --no-default-features -- --ignored` (recuperação da GPU, com a queda
-simulada). Os dois precisam de desktop e ficam fora da CI.
+simulada). Os dois precisam de desktop; na CI o `overlay_test.py` roda sem barrar.
 
 Medido no primeiro protótipo, contra raylib 6.2 via `pyray` (100 retângulos, linhas e textos por
 quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):

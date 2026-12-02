@@ -23,6 +23,13 @@ addr = proc.read_ptr_chain(base, [0x18, 0x40, 0x8])
 hit = proc.aob_scan("48 8B 05 ?? ?? ?? ??", base, 0x100000)
 hit = proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")  # modulo inteiro
 hit = proc.aob_scan_regions("88 77 66 55", "rw-")                 # processo inteiro, so dados
+hits = proc.aob_scan_regions_all("88 77 66 55", "rw-")            # todos os matches
+
+proc.write_batch([(base + 0x10, b"\x01\x02"), (base + 0x40, b"\xff")])
+proc.write_string(base + 0x80, "novo nome")
+
+pk.list_processes()    # [(pid, nome), ...]
+proc.list_modules()    # [(nome, base, tamanho), ...]
 ```
 
 ## Overlay
@@ -42,6 +49,8 @@ while ov.begin():                        # False quando o alvo fecha
     ov.image(icon, 160, 100, 32, 32, opacity=0.8)
     ov.end()                             # envia o quadro e espera o vsync
 ```
+
+`ov.text_size(texto, size, font)` devolve `(largura, altura)`, útil para centralizar.
 
 Só aparece com o alvo em primeiro plano; use `foreground_only=False` para mudar.
 Com `partial=True` basta um pedaço do título, desde que só uma janela o tenha.
@@ -79,7 +88,7 @@ peekmem/
 ├── COMECE-AQUI.md      # estado atual e como continuar
 ├── peekmem-plano.md    # plano, decisões e roadmap detalhado
 ├── examples/           # overlay sobre um mini jogo, de ponta a ponta
-├── tests/              # teste funcional ponta a ponta (52 casos)
+├── tests/              # teste funcional ponta a ponta (68 casos)
 └── src/
     ├── lib.rs          # #[pymodule], funções de nível de módulo
     ├── raw.rs          # FFI do Windows (windows-sys)
@@ -123,7 +132,7 @@ API usada: `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`,
 
 ## Status
 
-**52/52 testes funcionais passando** contra um processo vivo (`tests/`), com Python
+**68/68 testes funcionais passando** contra um processo vivo (`tests/`), com Python
 3.8, 3.12, 3.13 e 3.14.
 
 Pendências no roadmap (`peekmem-plano.md`):

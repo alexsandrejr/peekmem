@@ -14,4 +14,4 @@ pip install --force-reinstall target/wheels/peekmem-*.whl
 python tests/run_test.py
 ```
 
-Resultado esperado: 52 passaram, 0 falharam.
+Resultado esperado: 68 passaram, 0 falharam.

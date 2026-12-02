@@ -146,6 +146,20 @@ try:
     grid = lambda: [pixel(x, y) != 0x0000FF for x in range(200, 300, 3) for y in range(234, 260, 3)]
     a = grid(); FONT = "Consolas"; frames(); time.sleep(0.2); b = grid()
     check("fonte muda o texto", any(a) and any(b) and a != b, True)
+    tw, th = ov.text_size("WWWW", 24, FONT)
+    wide = ov.text_size("WWWWWWWW", 24, FONT)[0]
+    check("text_size cresce com o texto", abs(wide - 2 * tw) < 1 and th > 20, True)
+    check("text_size cresce com a fonte", ov.text_size("WWWW", 48, FONT)[0] > 1.8 * tw, True)
+    check("text_size espaco no fim", ov.text_size("W ", 24, FONT)[0] > ov.text_size("W", 24, FONT)[0], True)
+    def ink(c):  # branco misturado com o azul do alvo; ignora o que passar por cima
+        return c & 0xFF == 0xFF and c >> 16 == (c >> 8) & 0xFF and c >> 16 > 0
+    column = lambda x: any(ink(pixel(x, y)) for y in range(232, 264))
+    right = 200 + round(tw)
+    check("text_size bate com a tela", (any(column(x) for x in range(right - 8, right)), any(column(x) for x in range(right + 2, right + 10))), (True, False))
+    try:
+        ov.text_size("x", 0); check("text_size invalido", "sem excecao", "ValueError")
+    except ValueError:
+        check("text_size invalido", "ValueError", "ValueError")
     for size in (0, -1, float("nan"), float("inf")):
         try:
             ov.text(0, 0, "x", size); check("tamanho invalido", "sem excecao", "ValueError")

@@ -4,15 +4,16 @@
 //!   read(&Handle, addr, &mut buf)
 //!   read_batch(&Handle, &addrs, size, &mut out)
 //!   write(&Handle, addr, &buf)
+//!   processes()                 -> Vec<(pid, nome)>
 //!   pid_by_name(name)           -> Option<u32>
-//!   module_range(&Handle, pid, name) -> Option<(base, tamanho)>
+//!   modules(pid)                -> Vec<(nome, base, tamanho)>
 //!   regions(&Handle)            -> Vec<(inicio, tamanho, "rwx")>, so as legiveis
 
-use crate::error::{err_at, err_msg, err_partial};
+use crate::error::{err_at, err_msg, err_os, err_partial};
 use pyo3::PyResult;
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FALSE, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_BAD_LENGTH, ERROR_INVALID_PARAMETER, FALSE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     ReadProcessMemory, WriteProcessMemory,
@@ -166,57 +167,60 @@ fn wide_to_string(w: &[u16]) -> String {
     String::from_utf16_lossy(&w[..end])
 }
 
-pub fn pid_by_name(name: &str) -> Option<u32> {
+/// Todos os processos: (pid, nome do executavel).
+pub fn processes() -> PyResult<Vec<(u32, String)>> {
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if snap == INVALID_HANDLE_VALUE {
-        return None;
+        return Err(err_os("CreateToolhelp32Snapshot"));
     }
     let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
 
-    let mut found = None;
-    if unsafe { Process32FirstW(snap, &mut entry) } != 0 {
-        loop {
-            let exe = wide_to_string(&entry.szExeFile);
-            if exe.eq_ignore_ascii_case(name) {
-                found = Some(entry.th32ProcessID);
-                break;
-            }
-            if unsafe { Process32NextW(snap, &mut entry) } == 0 {
-                break;
-            }
-        }
+    let mut out = Vec::new();
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) };
+    while more != 0 {
+        out.push((entry.th32ProcessID, wide_to_string(&entry.szExeFile)));
+        more = unsafe { Process32NextW(snap, &mut entry) };
     }
     unsafe { CloseHandle(snap) };
-    found
+    Ok(out)
 }
 
-/// Faixa (base, tamanho) de um modulo (ex: "game.exe", "client.dll").
-pub fn module_range(_h: &Handle, pid: u32, name: &str) -> Option<(usize, usize)> {
-    let snap = unsafe {
-        CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
+pub fn pid_by_name(name: &str) -> PyResult<Option<u32>> {
+    let found = processes()?.into_iter().find(|(_, exe)| exe.eq_ignore_ascii_case(name));
+    Ok(found.map(|(pid, _)| pid))
+}
+
+/// Modulos do processo: (nome, base, tamanho).
+pub fn modules(pid: u32) -> PyResult<Vec<(String, usize, usize)>> {
+    // ERROR_BAD_LENGTH: a lista mudou durante a foto; a documentacao manda repetir.
+    let mut tries = 0;
+    let snap = loop {
+        let snap =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
+        if snap != INVALID_HANDLE_VALUE {
+            break snap;
+        }
+        tries += 1;
+        if unsafe { GetLastError() } != ERROR_BAD_LENGTH || tries > 10 {
+            return Err(err_os("CreateToolhelp32Snapshot"));
+        }
     };
-    if snap == INVALID_HANDLE_VALUE {
-        return None;
-    }
     let mut entry: MODULEENTRY32W = unsafe { std::mem::zeroed() };
     entry.dwSize = std::mem::size_of::<MODULEENTRY32W>() as u32;
 
-    let mut found = None;
-    if unsafe { Module32FirstW(snap, &mut entry) } != 0 {
-        loop {
-            let m = wide_to_string(&entry.szModule);
-            if m.eq_ignore_ascii_case(name) {
-                found = Some((entry.modBaseAddr as usize, entry.modBaseSize as usize));
-                break;
-            }
-            if unsafe { Module32NextW(snap, &mut entry) } == 0 {
-                break;
-            }
-        }
+    let mut out = Vec::new();
+    let mut more = unsafe { Module32FirstW(snap, &mut entry) };
+    while more != 0 {
+        out.push((
+            wide_to_string(&entry.szModule),
+            entry.modBaseAddr as usize,
+            entry.modBaseSize as usize,
+        ));
+        more = unsafe { Module32NextW(snap, &mut entry) };
     }
     unsafe { CloseHandle(snap) };
-    found
+    Ok(out)
 }
 
 /// Regioes legiveis: (inicio, tamanho, protecao "rwx").

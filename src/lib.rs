@@ -17,8 +17,14 @@ use pyo3::prelude::*;
 
 /// PID de um processo pelo nome do executavel, ou None.
 #[pyfunction]
-fn pid_by_name(name: &str) -> Option<u32> {
+fn pid_by_name(name: &str) -> PyResult<Option<u32>> {
     raw::pid_by_name(name)
+}
+
+/// Processos em execucao: lista de (pid, nome do executavel).
+#[pyfunction]
+fn list_processes() -> PyResult<Vec<(u32, String)>> {
+    raw::processes()
 }
 
 /// Abre um processo pelo nome (atalho pra Process.from_name).
@@ -34,6 +40,7 @@ fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<overlay::Overlay>()?;
     m.add("MemoryError", m.py().get_type::<error::MemoryError>())?;
     m.add_function(wrap_pyfunction!(pid_by_name, m)?)?;
+    m.add_function(wrap_pyfunction!(list_processes, m)?)?;
     m.add_function(wrap_pyfunction!(open_process, m)?)?;
     Ok(())
 }

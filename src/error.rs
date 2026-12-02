@@ -24,6 +24,11 @@ pub fn err_partial(op: &str, address: usize, got: usize, want: usize) -> pyo3::P
     ))
 }
 
+/// Falha de uma chamada do SO que nao envolve endereco.
+pub fn err_os(op: &str) -> pyo3::PyErr {
+    MemoryError::new_err(format!("{op} failed ({})", last_os_error()))
+}
+
 pub fn err_msg(msg: impl Into<String>) -> pyo3::PyErr {
     MemoryError::new_err(msg.into())
 }

@@ -575,6 +575,18 @@ impl Inner {
         Ok(f)
     }
 
+    fn measure(&mut self, text: &str, size: f32, font: &str) -> Result<(f32, f32)> {
+        let format = self.format(font, size)?;
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            self.dwrite
+                .CreateTextLayout(&wide, &format, 1e5, 1e5)?
+                .GetMetrics(&mut m)?;
+        }
+        Ok((m.widthIncludingTrailingWhitespace, m.height))
+    }
+
     /// Desenha os comandos anotados e apresenta, esperando o vsync.
     fn flush(&mut self) -> Result<()> {
         let cmds = std::mem::take(&mut self.cmds);
@@ -639,6 +651,13 @@ unsafe fn create_d3d() -> Result<ID3D11Device> {
 fn color_f(c: u32) -> D2D1_COLOR_F {
     let ch = |shift: u32| ((c >> shift) & 0xFF) as f32 / 255.0;
     D2D1_COLOR_F { r: ch(24), g: ch(16), b: ch(8), a: ch(0) }
+}
+
+fn check_text_size(size: f32) -> PyResult<()> {
+    if !(size > 0.0 && size.is_finite()) {
+        return Err(PyValueError::new_err(format!("invalid text size: {size}")));
+    }
+    Ok(())
 }
 
 /// Alvo do overlay: titulo exato da janela ou PID.
@@ -765,6 +784,14 @@ impl Overlay {
         self.push(Cmd::Circle { e, color, thickness, fill })
     }
 
+    /// (largura, altura) que o texto ocupa, em pixels.
+    #[pyo3(signature = (text, size = 14.0, font = "Segoe UI"))]
+    fn text_size(&mut self, text: &str, size: f32, font: &str) -> PyResult<(f32, f32)> {
+        self.check()?;
+        check_text_size(size)?;
+        self.inner.measure(text, size, font).map_err(os_err)
+    }
+
     /// Carrega uma imagem (PNG, JPEG, BMP...) e devolve o id usado em `image`.
     fn load_image(&mut self, path: PathBuf) -> PyResult<usize> {
         self.check()?;
@@ -805,9 +832,7 @@ impl Overlay {
         color: u32,
         font: &str,
     ) -> PyResult<()> {
-        if !(size > 0.0 && size.is_finite()) {
-            return Err(PyValueError::new_err(format!("invalid text size: {size}")));
-        }
+        check_text_size(size)?;
         let text = text.encode_utf16().collect();
         self.push(Cmd::Text { x, y, text, color, size, font: font.to_string() })
     }

@@ -72,3 +72,23 @@ jobs:
       - run: python tests/run_test.py
         env:
           PYTHONIOENCODING: utf-8
+
+  # Precisa de desktop. Ainda nao se sabe se a maquina do GitHub basta, entao uma
+  # falha aqui aparece mas nao barra a CI nem a release.
+  overlay:
+    needs: wheel
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+      - run: python -m pip install --no-index --find-links dist peekmem
+      - run: python tests/overlay_test.py
+        env:
+          PYTHONIOENCODING: utf-8

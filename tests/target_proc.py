@@ -18,6 +18,9 @@ arr = (ctypes.c_float * 20000)(*range(20000))
 
 # assinatura que so existe neste endereco: como ints, nao aparece em constantes
 sig = (ctypes.c_uint64 * 2)(0x1122334455667788, 0x99AABBCCDDEEFF01)
+# tres copias de outra assinatura, pros scans _all
+many = (ctypes.c_uint64 * 6)(*[0x0F1E2D3C4B5A6978, 0x8796A5B4C3D2E1F0] * 3)
+wbuf = (ctypes.c_uint8 * 64)()
 
 info = {
     "pid":   os.getpid(),
@@ -29,6 +32,8 @@ info = {
     "patt":  ctypes.addressof(patt),
     "arr":   ctypes.addressof(arr),
     "sig":   ctypes.addressof(sig),
+    "many":  ctypes.addressof(many),
+    "wbuf":  ctypes.addressof(wbuf),
     "chain": ctypes.addressof(p1),
 }
 with open(sys.argv[1], "w") as fh:
