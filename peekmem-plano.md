@@ -193,7 +193,7 @@ Limite: não aparece sobre tela cheia exclusiva.
 
 ## 6. Validação funcional (2026-12-02, Linux)
 
-> Histórico: o suporte a Linux foi removido na 0.4.0; a última versão com ele é a 0.3.0.
+> Histórico: o suporte a Linux foi removido na 0.5.0; a última versão com ele é a 0.3.0.
 
 Build real com maturin + teste ponta a ponta contra processo vivo:
 **23/23 passaram** (`tests/run_test.py`). A escrita foi confirmada **do lado do

@@ -124,8 +124,8 @@ maturin build --release     # gera a wheel em target/wheels/
 
 ## Plataforma
 
-Só Windows, desde a 0.4.0. A 0.3.0 é a última versão com suporte a Linux
-(`pip install "peekmem<0.4"`).
+Só Windows, desde a 0.5.0. A 0.3.0 é a última versão com suporte a Linux
+(`pip install "peekmem<0.5"`).
 
 API usada: `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`,
 `VirtualQueryEx`, ToolHelp32.

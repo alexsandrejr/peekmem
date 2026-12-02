@@ -29,8 +29,8 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **O que falta agora:** nada pendente no roadmap.
 
-**Só Windows (02/12/2026):** o suporte a Linux foi removido na 0.4.0 (branch
-`windows-only`, ainda não lançada). A 0.3.0 é a última com Linux.
+**Só Windows (02/12/2026):** o suporte a Linux foi removido na 0.5.0 (a
+0.4.0 foi pulada). A 0.3.0 é a última com Linux.
 
 **0.5.0 (branch `v0.5`, ainda não lançada):** `write_batch`, `write_string`, scans
 `_all` de módulo e de regiões, `list_processes`, `list_modules` e `text_size`.
