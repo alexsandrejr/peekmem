@@ -40,14 +40,17 @@ Cheat Engine / cena de RE já reconhece.
 
 ### Arquitetura
 
-Camadas, de baixo pra cima. O resto da lib **só conversa com `raw.rs`**, então
-tudo acima é cross-platform de graça.
+Camadas, de baixo pra cima. A parte de memória só conversa com o SO por `raw.rs`; overlay
+e entrada usam o crate `windows` direto.
 
 | Arquivo | Responsabilidade |
 |---|---|
 | `src/raw.rs` | FFI do Windows: `open`, `read`, `write`, `pid_by_name`, `module_range`, `read_batch`, `regions` |
 | `src/process.rs` | `#[pyclass] Process` + métodos tipados (wrappers finos sobre `read_pod`/`write_pod`) |
 | `src/scan.rs` | AOB/pattern scan com SIMD (`Pattern::parse`, `find`, `find_all`) |
+| `src/overlay.rs` | `#[pyclass] Overlay` (seção 5.4) |
+| `src/input.rs` | `#[pyclass] Input`, `key_pressed`, `mouse_pos`, `list_windows` (seção 5.5) |
+| `src/window.rs` | encontrar janelas e DPI, usado por `overlay.rs` e `input.rs` |
 | `src/error.rs` | exceção `peekmem.MemoryError`, helpers `err_at`/`err_partial`/`err_msg` |
 | `src/lib.rs` | `#[pymodule]`, funções de nível de módulo |
 | `peekmem.pyi` | type stubs → autocomplete e type-check no editor |
@@ -188,6 +191,33 @@ quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
 | Tamanho instalado | 0,29 MB | 5,7 MB |
 
 Limite: não aparece sobre tela cheia exclusiva.
+
+### 5.5 Teclado e mouse — FEITO (2026-12-02), ainda sem release
+`pk.Input(alvo, metodo)` em `src/input.rs`; tabela de métodos no README.
+
+- `attach`: o estado trocado por `SetKeyboardState` só vale **enquanto** as threads
+  estão anexadas. Por isso remarca todas as teclas seguradas e fica 20 ms anexado a
+  cada mensagem. Alvo que demore mais pode não ver.
+- `post`: modificador e tecla saem colados. O `WM_CHAR` gerado pelo alvo segue o estado
+  de teclado dele; para maiúsculas use `write`.
+- `press` segura 60 ms: com apertar e soltar juntos, alguns jogos ignoram a repetição.
+- Um combo segura a trava do `Input`; tecla sozinha não a segura durante o `hold`.
+- Nada fica apertado: `with`, `release_all`, descarte do objeto e `atexit`. Não cobre o
+  processo morto de fora.
+- Com alvo, `send`/`scan`/`cursor` conferem o primeiro plano (teclas) ou a janela sob o
+  cursor (cliques) antes de apertar. Soltar nunca é recusado.
+- `mode="keys"` desconta o Caps Lock ligado.
+- Coordenadas: pixels reais da área cliente; para alvo sem suporte a DPI são convertidas
+  para a escala dele (não testado).
+- `message` usa `SendMessageTimeout` de 1 s e não gera `WM_CHAR` a partir de teclas.
+- Clique por mensagem não funciona em quem lê o cursor real (o Tk, por exemplo).
+- `keybd_event`/`mouse_event` ficaram de fora: são o mesmo caminho do `SendInput`.
+- Fora de escopo: driver de kernel, toque/caneta, UI Automation, colar pela área de
+  transferência.
+
+Teste: `tests/input_test.py` (precisa de desktop; move o cursor e toma o foco).
+Sem teste: jogo real, DPI diferente de 100%, vários monitores, botões trocados, alvo
+como administrador.
 
 ---
 

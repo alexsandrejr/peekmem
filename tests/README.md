@@ -15,3 +15,6 @@ python tests/run_test.py
 ```
 
 Resultado esperado: 68 passaram, 0 falharam.
+
+`overlay_test.py` e `input_test.py` precisam de desktop. O de entrada move o cursor e
+toma o foco por alguns segundos.

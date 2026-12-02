@@ -5,13 +5,17 @@
 //!   process.rs  -> classe `Process` exposta ao Python
 //!   scan.rs     -> AOB / pattern scan com SIMD
 //!   overlay.rs  -> overlay transparente
+//!   input.rs    -> teclado e mouse
+//!   window.rs   -> encontrar janelas
 //!   error.rs    -> excecao `peekmem.MemoryError`
 
 mod error;
+mod input;
 mod overlay;
 mod process;
 mod raw;
 mod scan;
+mod window;
 
 use pyo3::prelude::*;
 
@@ -38,6 +42,7 @@ fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<process::Process>()?;
     m.add_class::<overlay::Overlay>()?;
+    input::register(m)?;
     m.add("MemoryError", m.py().get_type::<error::MemoryError>())?;
     m.add_function(wrap_pyfunction!(pid_by_name, m)?)?;
     m.add_function(wrap_pyfunction!(list_processes, m)?)?;

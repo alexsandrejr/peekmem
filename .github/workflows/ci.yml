@@ -90,3 +90,6 @@ jobs:
       - run: python tests/overlay_test.py
         env:
           PYTHONIOENCODING: utf-8
+      - run: python tests/input_test.py
+        env:
+          PYTHONIOENCODING: utf-8

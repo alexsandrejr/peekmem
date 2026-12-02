@@ -59,6 +59,58 @@ Não aparece sobre tela cheia exclusiva.
 Exemplo completo, com leitura de memória e um alvo incluso:
 `python examples/overlay_demo.py`.
 
+## Teclado e mouse
+
+Cada janela aceita um tipo de entrada, então o método é sua escolha, por padrão no
+`Input` ou em cada chamada:
+
+| Método | Como entrega | Segundo plano | Quando usar |
+|---|---|---|---|
+| `post` (padrão com alvo) | `PostMessage` na fila da janela | sim | primeira tentativa; não mexe no seu teclado e mouse |
+| `message` | `SendMessage`, espera a janela processar | sim | controles comuns; não gera caractere a partir da tecla |
+| `attach` | `post` + estado do teclado da thread do alvo | sim | janela que lê Ctrl/Shift por `GetKeyState` |
+| `send` (padrão sem alvo) | `SendInput` | não | entrada do Windows inteiro, como teclado e mouse reais |
+| `scan` | `SendInput` só com scan code | não | DirectInput e Raw Input |
+| `cursor` | `SetCursorPos` para mover, o resto como `send` | não | janela que ignora o movimento do `send` |
+
+```python
+inp = pk.Input("Nome da janela")         # ou pk.Input(pid), pk.Input(hwnd=...)
+
+inp.press("f1")
+inp.press("ctrl+shift+a", hold=0.06)
+inp.press("w", method="scan")            # so esta chamada por outro metodo
+inp.write("Olá, 世界")                    # tambem mode="keys", "replace", "settext"
+inp.key_down("right"); inp.key_up("right")
+
+inp.click(400, 300)                      # pixels da area cliente da janela
+inp.click(400, 300, "right", count=2)
+inp.drag(100, 100, 400, 300, duration=0.3)
+inp.scroll(-3, 400, 300)
+inp.move_rel(50, 0)                      # mouse real, relativo (camera)
+
+with pk.Input("Nome da janela") as inp:  # no fim solta o que ficou apertado
+    inp.key_down("shift"); inp.click(10, 10)
+
+pk.key_pressed("f2")                     # le o teclado real
+pk.list_windows()                        # (hwnd, pid, classe, titulo)
+pk.list_windows(inp.hwnd)                # controles dentro da janela
+```
+
+- **Teclas:** nomes (`up`, `numpad7`, `numpad_up`, `f24`...), um caractere, scan code
+  (`"sc:e048"`) ou código virtual (`0x41`). `up` e `numpad_up` diferem no bit de
+  tecla estendida.
+- **Destino:** por padrão vai ao controle certo dentro da janela (o que está sob o ponto
+  ou com foco). `child=False` manda sempre à janela em si.
+- **Trava de segurança:** com alvo, `send`/`scan`/`cursor` recusam a tecla se ele não
+  estiver em primeiro plano, e o clique se outra janela estiver por cima. Use
+  `inp.activate()`. Sem alvo (`pk.Input()`), vai para quem tiver o foco.
+- **Foco:** `inp.fake_focus()` avisa a janela que ela tem o foco, sem mudá-lo.
+- **Threads:** use um `Input` só; combos, cliques e arrastos saem inteiros.
+- **Qual funciona?** `python examples/input_probe.py "Título"` testa um por um.
+- **Limites:** não há driver. O Windows marca a entrada do `SendInput` como injetada, e
+  uma janela pode recusá-la. Alvo rodando como administrador exige o script também como
+  administrador (o `SendInput` bloqueado não devolve erro).
+
 ## Decisões de performance
 
 | Decisão | Por quê |
@@ -88,12 +140,15 @@ peekmem/
 ├── COMECE-AQUI.md      # estado atual e como continuar
 ├── peekmem-plano.md    # plano, decisões e roadmap detalhado
 ├── examples/           # overlay sobre um mini jogo, de ponta a ponta
-├── tests/              # teste funcional ponta a ponta (68 casos)
+├── tests/              # testes ponta a ponta de memória, overlay e entrada
 └── src/
     ├── lib.rs          # #[pymodule], funções de nível de módulo
     ├── raw.rs          # FFI do Windows (windows-sys)
     ├── process.rs      # #[pyclass] Process + métodos tipados
     ├── scan.rs         # AOB / pattern scan com SIMD
+    ├── overlay.rs      # overlay em Direct2D
+    ├── input.rs        # teclado e mouse
+    ├── window.rs       # encontrar janelas
     └── error.rs        # exceção peekmem.MemoryError
 ```
 
@@ -141,3 +196,4 @@ Pendências no roadmap (`peekmem-plano.md`):
 - [x] batch de leitura (agrupa endereços próximos)
 - [x] enumeração de regiões para scan em módulo inteiro
 - [x] overlay em Direct2D
+- [x] teclado e mouse

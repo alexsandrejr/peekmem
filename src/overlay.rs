@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::window::{self, DpiScope, Target};
+
 use windows::core::{w, Interface, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -30,7 +32,6 @@ use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("peekmem_overlay");
@@ -43,23 +44,6 @@ const MAX_IMAGE: u32 = 16384;
 
 fn os_err(e: windows::core::Error) -> PyErr {
     PyRuntimeError::new_err(format!("overlay failed: {e}"))
-}
-
-/// Coordenadas em pixels reais enquanto vive, sem mudar o DPI do resto do script.
-struct DpiScope(DPI_AWARENESS_CONTEXT);
-
-impl DpiScope {
-    fn enter() -> Self {
-        Self(unsafe {
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-        })
-    }
-}
-
-impl Drop for DpiScope {
-    fn drop(&mut self) {
-        unsafe { SetThreadDpiAwarenessContext(self.0) };
-    }
 }
 
 enum Cmd {
@@ -323,61 +307,6 @@ fn is_device_lost(e: &windows::core::Error) -> bool {
         DXGI_ERROR_DRIVER_INTERNAL_ERROR,
     ]
     .contains(&e.code())
-}
-
-/// Janelas visiveis cujo titulo contem `part`, sem diferenciar maiusculas.
-fn windows_by_title(part: &str) -> Vec<(String, HWND)> {
-    unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> BOOL {
-        unsafe {
-            let out = &mut *(lp.0 as *mut Vec<(String, HWND)>);
-            let mut buf = [0u16; 512];
-            let n = GetWindowTextW(h, &mut buf);
-            if n > 0 && IsWindowVisible(h).as_bool() {
-                out.push((String::from_utf16_lossy(&buf[..n as usize]), h));
-            }
-        }
-        TRUE
-    }
-    let mut all: Vec<(String, HWND)> = Vec::new();
-    unsafe {
-        let _ = EnumWindows(Some(visit), LPARAM(&mut all as *mut _ as isize));
-    }
-    let part = part.to_lowercase();
-    all.retain(|(t, _)| t.to_lowercase().contains(&part));
-    all
-}
-
-/// Maior janela visivel e sem dono de um processo.
-fn window_of_pid(pid: u32) -> Option<HWND> {
-    struct Search {
-        pid: u32,
-        best: Option<(i64, HWND)>,
-    }
-    unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> BOOL {
-        unsafe {
-            let s = &mut *(lp.0 as *mut Search);
-            let mut owner_pid = 0;
-            GetWindowThreadProcessId(h, Some(&mut owner_pid));
-            let mut rc = RECT::default();
-            // GetWindow da erro quando nao ha dono, que e o que queremos.
-            if owner_pid == s.pid
-                && IsWindowVisible(h).as_bool()
-                && GetWindow(h, GW_OWNER).is_err()
-                && GetWindowRect(h, &mut rc).is_ok()
-            {
-                let size = (rc.right - rc.left) as i64 * (rc.bottom - rc.top) as i64;
-                if size > 0 && s.best.is_none_or(|(b, _)| size > b) {
-                    s.best = Some((size, h));
-                }
-            }
-        }
-        TRUE
-    }
-    let mut s = Search { pid, best: None };
-    unsafe {
-        let _ = EnumWindows(Some(visit), LPARAM(&mut s as *mut Search as isize));
-    }
-    s.best.map(|(_, h)| h)
 }
 
 /// Janela + GPU. Separado do pyclass pra poder ir pra dentro do detach.
@@ -660,13 +589,6 @@ fn check_text_size(size: f32) -> PyResult<()> {
     Ok(())
 }
 
-/// Alvo do overlay: titulo exato da janela ou PID.
-#[derive(FromPyObject)]
-enum Target {
-    Pid(u32),
-    Title(String),
-}
-
 #[pyclass(module = "peekmem")]
 pub struct Overlay {
     inner: Inner,
@@ -696,27 +618,7 @@ impl Overlay {
     #[new]
     #[pyo3(signature = (target, foreground_only = true, partial = false))]
     fn new(target: Target, foreground_only: bool, partial: bool) -> PyResult<Self> {
-        let (found, what) = match target {
-            Target::Pid(pid) => (window_of_pid(pid), format!("no visible window for pid {pid}")),
-            Target::Title(t) if partial => {
-                let hits = windows_by_title(&t);
-                if hits.len() > 1 {
-                    let titles: Vec<&str> = hits.iter().map(|(t, _)| t.as_str()).collect();
-                    return Err(PyRuntimeError::new_err(format!(
-                        "{t:?} matches {} windows: {titles:?}",
-                        hits.len()
-                    )));
-                }
-                (hits.first().map(|(_, h)| *h), format!("no window title contains {t:?}"))
-            }
-            Target::Title(t) => {
-                let wide: Vec<u16> = t.encode_utf16().chain([0]).collect();
-                // O codigo de erro do FindWindowW nao diz nada util aqui.
-                let h = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) };
-                (h.ok(), format!("window {t:?} not found"))
-            }
-        };
-        let hwnd = found.ok_or_else(|| PyRuntimeError::new_err(what))?;
+        let hwnd = window::find(target, partial)?;
         Ok(Self { inner: Inner::new(hwnd, foreground_only).map_err(os_err)? })
     }
 
