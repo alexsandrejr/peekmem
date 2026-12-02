@@ -428,7 +428,9 @@ mod unix {
         Ok(maps
             .lines()
             .filter_map(parse_map_line)
-            .filter(|(_, _, perms, _)| perms.starts_with('r'))
+            // [vvar*] sao paginas do kernel: marcadas 'r', mas process_vm_readv
+            // sempre falha nelas.
+            .filter(|(_, _, perms, path)| perms.starts_with('r') && !path.starts_with("[vvar"))
             .map(|(start, end, perms, _)| (start, end - start, perms[..3].to_string()))
             .collect())
     }

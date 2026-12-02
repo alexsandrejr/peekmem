@@ -80,7 +80,7 @@ try:
         if r[0] == end:
             mod.append(r); end += r[1]
     check("modulo com 2+ regioes", len(mod) >= 2, True)
-    check("regioes legiveis", all(legivel(r) for r in mod), True)
+    check("regioes legiveis", [r for r in regs if not legivel(r)], [])
     hexa = lambda b: " ".join(f"{x:02X}" for x in b)
     magic = p.read_bytes(base, 16)
     check("scan modulo: base", p.aob_scan_module(MODULE, hexa(magic)), base)
