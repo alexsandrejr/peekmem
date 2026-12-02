@@ -7,9 +7,9 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
-### Feito, sem release: teclado e mouse (`pk.Input`)
+### Publicado na 0.6.0: teclado e mouse (`pk.Input`)
 
-Na `main` desde 02/12/2026 (`c912113`); ainda fora do PyPI, que segue na 0.5.0.
+Na `main` (`22effda`) e no PyPI desde 02/12/2026.
 
 O pedido: funções de mouse e teclado o mais completas e versáteis possível, porque há
 janelas que não aceitam certos tipos de entrada. O código em Python do `pxg-bot/controle`
@@ -17,39 +17,30 @@ foi só referência, não modelo a seguir.
 
 API e tabela dos seis métodos no `README.md`; decisões na seção 5.5 do plano.
 
-**Testado nesta máquina (Windows 11, Python 3.12, uma compilação local):** entrada 99/99
-(3 vezes seguidas), memória 68/68, overlay 47/47, Rust 9 passaram e 1 ignorado (queda
-de GPU, só com `--include-ignored`).
+**Testado:** CI da 0.6.0 toda verde (entrada 99/99 no Python 3.12). Wheel do PyPI em venv limpo
+nesta máquina: memória 68/68, overlay 46 e entrada 77 sem falhas; o resto foi SKIP porque o
+Windows negou o foco.
 
 **App Tk à parte:** as teclas chegaram por `post`, `message`, `attach`, `send` e `scan`; o
 Ctrl só valeu com `attach`, `send` e `scan`; o clique no botão só com `send` e `scan`.
 
-**CI no GitHub (`c912113`, branch `input`):** 8/8 verdes; entrada 99/99 no Python 3.12.
-
-**Não testado:** entrada em outros Pythons, jogo real, DPI diferente de 100%, vários monitores, botões trocados, alvo como
-administrador, `input_probe.py` com uma janela de verdade (só a listagem rodou).
+**Não testado:** entrada em outros Pythons, jogo real, DPI diferente de 100%, vários monitores,
+botões trocados, alvo como administrador, `input_probe.py` com uma janela de verdade (só a listagem rodou).
 
 **Esperado no PXG:** o Shift em segundo plano deve continuar falhando. Pelas medições do
 `pxg-bot/controle/README.md` (seção 2b), o jogo lê o teclado físico, e a técnica do
 `attach` já falhou lá. Com o jogo em foco, tentar `send` ou `scan`.
 
-**Próximos passos:**
-
-1. Usuário roda o `input_probe.py` em uma janela que recusa entrada e diz o que funcionou.
-2. Com a aprovação dele: versão 0.6.0, seguindo "Publicar" e "Como trabalhamos".
-
-**Instalar a `main` para experimentar** (o Python do sistema tem a 0.1.0 e o venv do
-`pxg-bot` não tem o peekmem; em 02/12/2026). A versão ainda é 0.5.0, igual à do PyPI,
-então instale pelo caminho da wheel:
+**Próximo passo:** usuário roda o `input_probe.py` em uma janela que recusa entrada e diz o que
+funcionou:
 
 ```powershell
-maturin build --release
-pip install --force-reinstall target/wheels/peekmem-0.5.0-cp38-abi3-win_amd64.whl
-python tests/input_test.py       # move o cursor e toma o foco por alguns segundos
+pip install -U peekmem
 python examples/input_probe.py   # sem argumentos, lista as janelas
 python examples/input_probe.py "Titulo da janela" f1
 ```
 
+O Python do sistema tinha a 0.1.0 e o venv do `pxg-bot` não tinha o peekmem (02/12/2026).
 As wheels 0.1.0 em `target/wheels/` e `dist/` são antigas.
 
 ### Já pronto e publicado
@@ -59,7 +50,7 @@ funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
 
-**Publicado:** 0.5.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.6.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml`, a cada push: testes Rust, wheel de Windows, memória em
@@ -79,6 +70,8 @@ nada. O `input_test.py` roda no mesmo job do overlay.
 
 **0.5.0:** `write_batch`, `write_string`, scans
 `_all` de módulo e de regiões, `list_processes`, `list_modules` e `text_size`.
+
+**0.6.0:** `pk.Input`, `key_pressed`, `mouse_pos`, `list_windows` e `cheatsheet.txt`.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -132,7 +125,7 @@ pular casos (SKIP) se o Windows negar o foco.
 
 ## Próximos passos
 
-Os de teclado e mouse estão no topo, em "Onde paramos". No resto o roadmap está
+O de teclado e mouse está no topo, em "Onde paramos". No resto o roadmap está
 concluído. Sem teste ainda: overlay em jogo real, vários monitores, DPI misto e queda
 real da GPU.
 
@@ -185,6 +178,7 @@ peekmem/
 ├── Cargo.toml          <- deps + perfil release agressivo (LTO fat)
 ├── pyproject.toml      <- build via maturin
 ├── peekmem.pyi         <- type stubs (autocomplete no editor)
+├── cheatsheet.txt      <- lista de todas as funções
 ├── .vscode/settings.json
 ├── src/
 │   ├── lib.rs          <- #[pymodule], funções de módulo
@@ -210,7 +204,7 @@ peekmem/
 - lógica de scan → `scan.rs`
 - novo jeito de mandar tecla ou clique → `input.rs`
 - nova mensagem de erro → `error.rs`
-- qualquer método novo → espelhar em `peekmem.pyi`
+- qualquer método novo → espelhar em `peekmem.pyi` e `cheatsheet.txt`
 
 ---
 
@@ -219,7 +213,7 @@ peekmem/
 Sem token: o PyPI confia no `.github/workflows/release.yml` (Trusted Publishing,
 ambiente `pypi`). Para lançar:
 
-1. Aumente a versão em `Cargo.toml` e `pyproject.toml`, rode `cargo check` (atualiza
+1. Aumente a versão em `Cargo.toml`, `pyproject.toml` e `cheatsheet.txt`, rode `cargo check` (atualiza
    o `Cargo.lock`) e envie para a `main`.
 2. Envie a tag da versão:
 
