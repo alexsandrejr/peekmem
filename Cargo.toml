@@ -1,6 +1,6 @@
 [package]
 name = "peekmem"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Fast external process memory library for Python, written in Rust"
 license = "MIT"
@@ -55,9 +55,6 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 # Perfil de release agressivo: a lib existe pra ser rapida.
 [profile.release]

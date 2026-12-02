@@ -7,9 +7,8 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
-**Estado:** núcleo completo e **validado ponta a ponta no Linux e no Windows** —
-52/52 testes funcionais passando contra um processo vivo nos dois. Números de
-performance no Linux (os de batch, no Windows, estão na seção 5.2): leitura a ~2,5 M ops/s, scan a ~1,33 GB/s.
+**Estado:** núcleo completo e validado ponta a ponta no Windows — 52/52 testes
+funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
 FFI compilou sem alteração; 5/5 testes Rust também passam.
@@ -17,7 +16,7 @@ FFI compilou sem alteração; 5/5 testes Rust também passam.
 **Publicado:** 0.3.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
-**CI:** `.github/workflows/ci.yml` compila as wheels de Linux e Windows e roda os
+**CI:** `.github/workflows/ci.yml` compila a wheel de Windows e roda os
 testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **Batch de leitura: feito** (`read_batch`, `read_batch_f32`).
@@ -30,8 +29,8 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **O que falta agora:** nada pendente no roadmap.
 
-**Foco só em Windows (02/12/2026):** o desenvolvimento para Linux parou. O que já
-existe fica como está; novidades saem só para Windows.
+**Só Windows (02/12/2026):** o suporte a Linux foi removido na 0.4.0 (branch
+`windows-only`, ainda não lançada). A 0.3.0 é a última com Linux.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -67,9 +66,6 @@ pip install --force-reinstall --find-links target/wheels peekmem
 
 python tests/run_test.py
 ```
-
-O teste é o mesmo nos dois sistemas: ele escolhe o módulo do alvo
-(`python.exe` ou `libc.so.6`) e os caminhos sozinho.
 
 Resultado esperado: `RESULTADO: 52 passaram, 0 falharam`.
 
@@ -140,7 +136,7 @@ peekmem/
 ├── .vscode/settings.json
 ├── src/
 │   ├── lib.rs          <- #[pymodule], funções de módulo
-│   ├── raw.rs          <- FFI: Windows (windows-sys) + Linux (libc)
+│   ├── raw.rs          <- FFI do Windows (windows-sys)
 │   ├── process.rs      <- #[pyclass] Process + métodos tipados
 │   ├── scan.rs         <- AOB scan com SIMD + testes unitários
 │   └── error.rs        <- peekmem.MemoryError
@@ -152,7 +148,7 @@ peekmem/
 
 **Onde mexer pra cada coisa:**
 - novo tipo de leitura → `process.rs` (wrapper de 1 linha sobre `read_pod`)
-- nova syscall/API de SO → `raw.rs`, módulo `win` (o `unix` está parado)
+- nova syscall/API de SO → `raw.rs`
 - lógica de scan → `scan.rs`
 - nova mensagem de erro → `error.rs`
 - qualquer método novo → espelhar em `peekmem.pyi`

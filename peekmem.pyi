@@ -69,7 +69,7 @@ class Process:
     def aob_scan_regions(self, pattern: str, prot: Optional[str] = None) -> Optional[int]: ...
 
 class Overlay:
-    """Overlay transparente sobre uma janela (so Windows). Cores em 0xRRGGBBAA."""
+    """Overlay transparente sobre uma janela. Cores em 0xRRGGBBAA."""
 
     # target: titulo da janela (str) ou PID (int); partial: basta um pedaco do titulo
     def __init__(self, target: Union[str, int], foreground_only: bool = True,

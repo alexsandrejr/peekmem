@@ -12,11 +12,7 @@ permissions:
 
 jobs:
   rust:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -25,12 +21,8 @@ jobs:
       # sem --no-default-features o binario de teste falha no linker
       - run: cargo test --locked --no-default-features
 
-  wheels:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
+  wheel:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -40,22 +32,20 @@ jobs:
         with:
           command: build
           args: --release --locked --out dist -i python3.12
-          manylinux: auto
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-${{ runner.os }}
+          name: wheel
           path: dist/*.whl
           if-no-files-found: error
 
-  # A wheel abi3 de cada sistema, instalada de verdade em cada Python.
+  # A wheel abi3, instalada de verdade em cada Python.
   test:
-    needs: wheels
+    needs: wheel
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest]
         python: ["3.8", "3.12", "3.13", "3.14"]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -63,7 +53,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - uses: actions/download-artifact@v8
         with:
-          name: wheel-${{ runner.os }}
+          name: wheel
           path: dist
       - run: python -m pip install --no-index --find-links dist peekmem
       - run: python tests/run_test.py
@@ -71,7 +61,7 @@ jobs:
           PYTHONIOENCODING: utf-8
 
   sdist:
-    runs-on: ubuntu-24.04
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -82,7 +72,10 @@ jobs:
           command: sdist
           args: --out dist
       - run: python -m pip install dist/*.tar.gz
+        shell: bash
       - run: python tests/run_test.py
+        env:
+          PYTHONIOENCODING: utf-8
       - uses: actions/upload-artifact@v7
         with:
           name: sdist

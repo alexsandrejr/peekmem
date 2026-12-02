@@ -14,8 +14,4 @@ pip install --force-reinstall target/wheels/peekmem-*.whl
 python tests/run_test.py
 ```
 
-Linux: pode exigir `sudo sysctl -w kernel.yama.ptrace_scope=0`.
-
 Resultado esperado: 52 passaram, 0 falharam.
-
-O mesmo teste roda em Linux e Windows sem alteração.

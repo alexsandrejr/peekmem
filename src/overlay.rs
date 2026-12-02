@@ -1,4 +1,4 @@
-//! Overlay transparente sobre a janela de outro processo (so Windows).
+//! Overlay transparente sobre a janela de outro processo.
 //!
 //! Direct2D desenha numa swapchain com alpha, e o DirectComposition a entrega
 //! direto ao compositor. A janela nao aparece na barra de tarefas nem no Alt+Tab,

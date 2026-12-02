@@ -2,7 +2,7 @@
 
 Leitura e escrita de memória de processo externo para Python, escrita em Rust.
 Port parcial e modernizado do [pyMeow](https://github.com/qb-0/pyMeow) (Nim),
-focado no módulo de memória, com um overlay próprio em Direct2D (só Windows).
+focado no módulo de memória, com um overlay próprio em Direct2D. Só Windows.
 
 > Uso previsto: engenharia reversa, debugging, trainers de single-player e
 > estudo de sistemas. Em jogos multiplayer online isso viola ToS e dá ban.
@@ -25,7 +25,7 @@ hit = proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")  # modulo intei
 hit = proc.aob_scan_regions("88 77 66 55", "rw-")                 # processo inteiro, so dados
 ```
 
-## Overlay (só Windows)
+## Overlay
 
 Desenha por cima de outra janela com Direct2D, sem dependências extras. Não
 aparece na barra de tarefas nem no Alt+Tab, não recebe foco, e o clique atravessa.
@@ -82,7 +82,7 @@ peekmem/
 ├── tests/              # teste funcional ponta a ponta (52 casos)
 └── src/
     ├── lib.rs          # #[pymodule], funções de nível de módulo
-    ├── raw.rs          # FFI: Windows (windows-sys) e Linux (libc)
+    ├── raw.rs          # FFI do Windows (windows-sys)
     ├── process.rs      # #[pyclass] Process + métodos tipados
     ├── scan.rs         # AOB / pattern scan com SIMD
     └── error.rs        # exceção peekmem.MemoryError
@@ -94,8 +94,8 @@ peekmem/
 pip install peekmem
 ```
 
-Wheels prontas para Windows x64 e Linux x86_64 (Python 3.8+). Em outras
-plataformas o pip compila do fonte e precisa de Rust 1.83+.
+Wheel pronta para Windows x64 (Python 3.8+). Em Windows de outra arquitetura o pip
+compila do fonte e precisa de Rust 1.83+.
 
 ## Build
 
@@ -112,30 +112,22 @@ Para publicar:
 maturin build --release     # gera a wheel em target/wheels/
 ```
 
-## Plataformas
+## Plataforma
 
-| | API usada |
-|---|---|
-| Windows | `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`, `VirtualQueryEx`, ToolHelp32 |
-| Linux | `process_vm_readv`, `process_vm_writev`, `/proc/<pid>/maps` |
+Só Windows, desde a 0.4.0. A 0.3.0 é a última versão com suporte a Linux
+(`pip install "peekmem<0.4"`).
 
-No Linux pode ser necessário `sudo` ou ajustar `ptrace_scope`:
-
-```bash
-sudo sysctl -w kernel.yama.ptrace_scope=0
-```
+API usada: `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`,
+`VirtualQueryEx`, ToolHelp32.
 
 ## Status
 
-Núcleo validado ponta a ponta no Linux: **52/52 testes funcionais passando**
-contra um processo vivo (`tests/`), com leitura ~2,5 M ops/s e scan ~1,33 GB/s.
-O caminho de Windows foi compilado e testado numa máquina Windows: 52/52 testes
-funcionais passando (Python 3.12, MSVC).
+**52/52 testes funcionais passando** contra um processo vivo (`tests/`), com Python
+3.8, 3.12, 3.13 e 3.14.
 
 Pendências no roadmap (`peekmem-plano.md`):
 
-- [x] ~~validação funcional ponta a ponta~~ (Linux)
-- [x] compilar e rodar os testes no Windows
-- [x] batch de leitura (multi-iovec no Linux, agrupar contíguos no Windows)
+- [x] validação funcional ponta a ponta
+- [x] batch de leitura (agrupa endereços próximos)
 - [x] enumeração de regiões para scan em módulo inteiro
-- [x] overlay em Direct2D (só Windows)
+- [x] overlay em Direct2D

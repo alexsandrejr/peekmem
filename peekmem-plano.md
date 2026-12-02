@@ -45,7 +45,7 @@ tudo acima é cross-platform de graça.
 
 | Arquivo | Responsabilidade |
 |---|---|
-| `src/raw.rs` | FFI por plataforma. Dois módulos (`win`/`unix`) expõem a **mesma** API: `open`, `read`, `write`, `pid_by_name`, `module_range`, `read_batch`, `regions` |
+| `src/raw.rs` | FFI do Windows: `open`, `read`, `write`, `pid_by_name`, `module_range`, `read_batch`, `regions` |
 | `src/process.rs` | `#[pyclass] Process` + métodos tipados (wrappers finos sobre `read_pod`/`write_pod`) |
 | `src/scan.rs` | AOB/pattern scan com SIMD (`Pattern::parse`, `find`, `find_all`) |
 | `src/error.rs` | exceção `peekmem.MemoryError`, helpers `err_at`/`err_partial`/`err_msg` |
@@ -58,7 +58,6 @@ APIs usadas por plataforma:
 | | API |
 |---|---|
 | Windows | `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`, `VirtualQueryEx`, ToolHelp32 (`windows-sys`) |
-| Linux | `process_vm_readv`, `process_vm_writev`, `/proc/<pid>/maps` (`libc`) |
 
 ---
 
@@ -135,7 +134,6 @@ Compilou sem alteração no FFI e passou 23/23 em `tests/run_test.py`
 list[float]`. Resultado na ordem pedida; se qualquer endereço falhar, levanta
 `MemoryError` com o endereço exato.
 
-- **Linux:** `process_vm_readv`, uma syscall a cada 1024 endereços.
 - **Windows:** ordena e agrupa endereços com buraco de até 4095 bytes
   (`MAX_GAP`), em grupos de até 64 KB (`MAX_SPAN`). `MAX_GAP` tem que ficar
   abaixo de uma página: assim o grupo nunca toca uma página que ninguém pediu.
@@ -155,17 +153,15 @@ Medido no Windows (`read_batch_f32` contra loop de `read_f32`):
 `regions() -> list[(inicio, tamanho, "rwx")]` (só as legíveis, sem guard pages)
 e `aob_scan_module(modulo, padrao) -> int | None`.
 
-- **Windows:** `VirtualQueryEx` em loop. **Linux:** `/proc/<pid>/maps`.
+- `VirtualQueryEx` em loop.
 - O scan junta regiões coladas e lê em blocos de 4 MB com sobreposição, então
   um match na fronteira não se perde e a memória usada é limitada.
-- No Linux a faixa do módulo são os mapeamentos com o mesmo path; o `.bss`
-  (anônimo) fica de fora.
 
 ### 5.4 Overlay — FEITO, 0.2.0 (2026-12-02)
 `pk.Overlay(titulo_ou_pid, foreground_only=True, partial=False)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
 DirectComposition (`src/overlay.rs`), com o crate `windows` só no Windows. A
 janela fica fora da barra de tarefas e do Alt+Tab, não recebe foco e o clique
-atravessa. No Linux, `Overlay(...)` levanta `NotImplementedError`.
+atravessa.
 
 API: `begin`, `end`, `size`, `rect`, `line`, `circle`, `text` (com `font`),
 `load_image` e `image` (decodificadas pelo WIC; imagens não são descarregadas). Se a GPU
@@ -190,6 +186,8 @@ Limite: não aparece sobre tela cheia exclusiva.
 ---
 
 ## 6. Validação funcional (2026-12-02, Linux)
+
+> Histórico: o suporte a Linux foi removido na 0.4.0; a última versão com ele é a 0.3.0.
 
 Build real com maturin + teste ponta a ponta contra processo vivo:
 **23/23 passaram** (`tests/run_test.py`). A escrita foi confirmada **do lado do

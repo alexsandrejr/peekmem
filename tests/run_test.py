@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TMP = tempfile.gettempdir()
 INFO, STATUS = os.path.join(TMP, "pm_info.json"), os.path.join(TMP, "pm_status.txt")
 # modulo que com certeza esta carregado no processo-alvo
-MODULE = "python.exe" if os.name == "nt" else "libc.so.6"
+MODULE = "python.exe"
 for f in (INFO, STATUS):
     if os.path.exists(f): os.remove(f)
 
