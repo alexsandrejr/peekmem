@@ -9,7 +9,7 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ### Publicado: 0.7.0 (memória e novas funções de `Input`)
 
-Na `main` (`3b6a4d8`) e no PyPI desde 02/12/2026. API no `cheatsheet.txt`, decisões na seção
+Na `main` (`3b6a4d8`) e no PyPI desde 02/12/2026. API no `CHEATSHEET.md`, decisões na seção
 5.6 do plano. CI toda verde; wheel do PyPI em venv limpo nesta máquina: memória 127/127,
 entrada 134/134, overlay 47/47. Não testado: jogo real e `world_to_screen` com a matriz de
 um jogo.
@@ -191,7 +191,9 @@ peekmem/
 ├── Cargo.toml          <- deps + perfil release agressivo (LTO fat)
 ├── pyproject.toml      <- build via maturin
 ├── peekmem.pyi         <- type stubs (autocomplete no editor)
-├── cheatsheet.txt      <- lista de todas as funções
+├── CHEATSHEET.md       <- lista de todas as funções
+├── cheatsheet.txt      <- só um link (a página da 0.7.0 no PyPI aponta para ele);
+│                          apagar depois que a próxima versão sair
 ├── .vscode/settings.json
 ├── src/
 │   ├── lib.rs          <- #[pymodule], funções de módulo
@@ -217,7 +219,7 @@ peekmem/
 - lógica de scan → `scan.rs`
 - novo jeito de mandar tecla ou clique → `input.rs`
 - nova mensagem de erro → `error.rs`
-- qualquer método novo → espelhar em `peekmem.pyi` e `cheatsheet.txt`
+- qualquer método novo → espelhar em `peekmem.pyi` e `CHEATSHEET.md`
 
 ---
 
@@ -226,7 +228,7 @@ peekmem/
 Sem token: o PyPI confia no `.github/workflows/release.yml` (Trusted Publishing,
 ambiente `pypi`). Para lançar:
 
-1. Aumente a versão em `Cargo.toml`, `pyproject.toml` e `cheatsheet.txt`, rode `cargo check` (atualiza
+1. Aumente a versão em `Cargo.toml`, `pyproject.toml` e `CHEATSHEET.md`, rode `cargo check` (atualiza
    o `Cargo.lock`) e envie para a `main`.
 2. Envie a tag da versão:
 

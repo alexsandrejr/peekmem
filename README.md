@@ -4,6 +4,8 @@ Leitura e escrita de memória de processo externo para Python, escrita em Rust.
 Port parcial e modernizado do [pyMeow](https://github.com/qb-0/pyMeow) (Nim),
 focado no módulo de memória, com um overlay próprio em Direct2D. Só Windows.
 
+**[Todas as funções, com exemplos](https://github.com/alexsandrejr/peekmem/blob/main/CHEATSHEET.md)**
+
 > Uso previsto: engenharia reversa, debugging, trainers de single-player e
 > estudo de sistemas. Em jogos multiplayer online isso viola ToS e dá ban.
 
@@ -42,9 +44,6 @@ proc.is_alive, proc.path
 pk.list_processes()    # [(pid, nome), ...]
 proc.list_modules()    # [(nome, base, tamanho), ...]
 ```
-
-Todas as funções, com parâmetros e retornos:
-[`cheatsheet.txt`](https://github.com/alexsandrejr/peekmem/blob/main/cheatsheet.txt).
 
 ## Overlay
 
@@ -158,7 +157,7 @@ peekmem/
 ├── Cargo.toml          # crate cdylib + perfil release agressivo
 ├── pyproject.toml      # build via maturin
 ├── peekmem.pyi         # type stubs (autocomplete no PyCharm)
-├── cheatsheet.txt      # todas as funções
+├── CHEATSHEET.md       # todas as funções
 ├── README.md
 ├── COMECE-AQUI.md      # estado atual e como continuar
 ├── peekmem-plano.md    # plano, decisões e roadmap detalhado
