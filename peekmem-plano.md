@@ -169,7 +169,7 @@ atravessa. No Linux, `Overlay(...)` levanta `NotImplementedError`.
 API: `begin`, `end`, `size`, `rect`, `line`, `circle`, `text` (com `font`). Se a GPU
 cair, é recriada sozinha; se não voltar em 5 s, vira erro.
 
-Testes: `tests/overlay_test.py` (33 casos, confere pixels na tela) e
+Testes: `tests/overlay_test.py` (32 casos, confere pixels na tela) e
 `cargo test --no-default-features -- --ignored` (recuperação da GPU, com a queda
 simulada). Os dois precisam de desktop e ficam fora da CI.
 
