@@ -1,184 +1,413 @@
-peekmem 0.6.0 - todas as funções da biblioteca
+================================================================================
+ peekmem 0.6.0 - guia rápido de todas as funções
+================================================================================
 
-    import peekmem as pk
+ 1. Comece por aqui
+ 2. Funções soltas    pk.        processos, janelas, teclado
+ 3. Process           proc.      ler e escrever memória
+ 4. Overlay           ov.        desenhar por cima de uma janela
+ 5. Input             inp.       teclado e mouse
+ 6. Nomes das teclas
+ 7. Erros
 
-Formato: nome(parâmetro: tipo = padrão) -> retorno
-Endereços são int. Parâmetros depois de * só por nome. Sem "->" não devolve nada.
+Como ler este guia:
 
-################################################################################
-Módulo
-################################################################################
-pk.__version__: str
+  rect(x, y, w, h, color, thickness=1.0)
+       x até color são obrigatórios; thickness é opcional e vale 1.0 se omitido.
+  -> int
+       o que a função devolve. Sem "->", ela não devolve nada.
 
-pk.list_processes() -> list[(pid, nome)]
-pk.pid_by_name(name: str) -> int | None
-pk.open_process(name: str) -> Process             igual a Process.from_name
+Tempos são em segundos. Posições e tamanhos na tela são em pixels.
+Endereços de memória são números inteiros (0x1F4A0).
+hwnd é o número que o Windows dá a cada janela.
 
-pk.list_windows(parent: int = None) -> list[(hwnd, pid, classe, título)]
-    Janelas visíveis; com parent (hwnd), os controles dentro dela.
-pk.key_pressed(key: str | int) -> bool            lê o teclado e o mouse reais
-pk.mouse_pos() -> (x, y)                          cursor na tela, em pixels
 
-pk.MemoryError                                    erro de memória (não é o MemoryError do Python)
-    Overlay e Input usam RuntimeError e ValueError.
+================================================================================
+ 1. COMECE POR AQUI
+================================================================================
 
-################################################################################
-Process: memória
-################################################################################
-pk.Process(pid: int)
-pk.Process.from_name(name: str) -> Process        "game.exe"
+  import peekmem as pk
 
-  pid: int
+  # Memória
+  proc = pk.Process.from_name("game.exe")
+  base = proc.module_base("game.exe")
+  vida = proc.read_f32(base + 0x10)
+  proc.write_f32(base + 0x10, 100.0)
 
-Bytes
-  read_bytes(address: int, size: int) -> bytes
-  write_bytes(address: int, data: bytes)
+  # Overlay
+  ov = pk.Overlay("Título da janela")
+  while ov.begin():
+      ov.text(10, 10, "Vida: 100")
+      ov.end()
 
-Números
-  read_i8(address: int) -> int
-  read_u8(address: int) -> int
-  read_i16(address: int) -> int
-  read_u16(address: int) -> int
-  read_i32(address: int) -> int
-  read_u32(address: int) -> int
-  read_i64(address: int) -> int
-  read_u64(address: int) -> int
-  read_f32(address: int) -> float
-  read_f64(address: int) -> float
-  read_bool(address: int) -> bool
-  read_ptr(address: int) -> int                   ponteiro de 8 bytes (x64)
+  # Teclado e mouse
+  inp = pk.Input("Título da janela")
+  inp.press("f1")
+  inp.click(400, 300)
 
-  write_i8(address: int, v: int)
-  write_u8(address: int, v: int)
-  write_i16(address: int, v: int)
-  write_u16(address: int, v: int)
-  write_i32(address: int, v: int)
-  write_u32(address: int, v: int)
-  write_i64(address: int, v: int)
-  write_u64(address: int, v: int)
-  write_f32(address: int, v: float)
-  write_f64(address: int, v: float)
-  write_bool(address: int, v: bool)
 
-Compostos
-  read_vec3(address: int) -> (x, y, z)            3 floats f32
-  write_vec3(address: int, v: (x, y, z))
-  read_mat4(address: int) -> list[float]          16 floats f32
-  read_string(address: int, max: int = 64) -> str
-      UTF-8 até o NUL. Lê sempre max bytes.
-  write_string(address: int, text: str, nul: bool = True)
-      UTF-8. Quem chama garante que cabe no buffer do alvo.
-  read_ptr_chain(base: int, offsets: list[int]) -> int
-      Segue todos os offsets menos o último, que só é somado.
+================================================================================
+ 2. FUNÇÕES SOLTAS (pk.)
+================================================================================
 
-Vários de uma vez
-  read_batch(addresses: list[int], size: int) -> list[bytes]
-  read_batch_f32(addresses: list[int]) -> list[float]
-  write_batch(items: list[(address, bytes)])
-      Não é atômico: se um falhar, os anteriores já foram escritos.
+pk.list_processes() -> list
+    Programas abertos: [(pid, nome), ...]
 
-Módulos e regiões
-  module_base(name: str) -> int                   "client.dll"; guarda em cache
-  clear_module_cache()
-  list_modules() -> list[(nome, base, tamanho)]
-  regions() -> list[(início, tamanho, proteção)]  regiões legíveis; proteção "r-x", "rw-"...
+pk.pid_by_name(name) -> int ou None
+    PID de um programa pelo nome. None se não estiver aberto.
 
-Busca de padrão (AOB)
-  pattern: "48 8B 05 ?? ?? ?? ??"
-  prot: "r--", "rw-", "r-x" ou "rwx"; None = todas
-  Os que terminam em _all devolvem todos os endereços; os outros, só o primeiro.
+pk.open_process(name) -> Process
+    Abre um programa pelo nome. O mesmo que pk.Process.from_name(name).
 
-  aob_scan(pattern: str, start: int, size: int) -> int | None
-  aob_scan_all(pattern: str, start: int, size: int) -> list[int]
-  aob_scan_module(module: str, pattern: str) -> int | None
-  aob_scan_module_all(module: str, pattern: str) -> list[int]
-  aob_scan_regions(pattern: str, prot: str = None) -> int | None
-  aob_scan_regions_all(pattern: str, prot: str = None) -> list[int]
-      De módulo e de regiões: no máximo 1.000.000 de resultados, acima disso é erro.
+pk.list_windows(parent=None) -> list
+    Janelas visíveis: [(hwnd, pid, classe, título), ...]
+    Com parent (o hwnd de uma janela), lista os controles dentro dela.
 
-################################################################################
-Overlay: desenho sobre uma janela
-################################################################################
-pk.Overlay(target: str | int, foreground_only: bool = True, partial: bool = False)
-    target: título da janela ou PID. partial: basta um pedaço do título.
-    Use só na thread que criou. Cores em 0xRRGGBBAA, posições em pixels.
+pk.key_pressed(key) -> bool
+    A tecla está apertada agora no teclado de verdade? Aceita combos
+    ("ctrl+a") e botões do mouse ("mouse_left"). Nomes na seção 6.
 
-  size: (largura, altura)                         área do alvo
-  begin() -> bool                                 começa o quadro; False se o alvo fechou
-  end()                                           desenha e espera o vsync
+pk.mouse_pos() -> (x, y)
+    Onde está o cursor na tela.
 
-  rect(x: float, y: float, w: float, h: float, color: int,
-       thickness: float = 1.0, fill: bool = False)
-  line(x1: float, y1: float, x2: float, y2: float, color: int,
-       thickness: float = 1.0)
-  circle(x: float, y: float, radius: float, color: int,
-         thickness: float = 1.0, fill: bool = False)
-  text(x: float, y: float, text: str, size: float = 14.0,
-       color: int = 0xFFFFFFFF, font: str = "Segoe UI")
-  text_size(text: str, size: float = 14.0, font: str = "Segoe UI") -> (largura, altura)
-  load_image(path: str) -> int                    PNG, JPEG, BMP...; devolve o id
-  image(id: int, x: float, y: float, w: float = None, h: float = None,
-        opacity: float = 1.0)                     sem w/h, tamanho original
+pk.__version__
+    Versão instalada, por exemplo "0.6.0".
 
-################################################################################
-Input: teclado e mouse
-################################################################################
-pk.Input(target: str | int = None, method: str = None, *,
-         hwnd: int = None, partial: bool = False, child: bool = True)
-    target: título ou PID. Sem target nem hwnd, age no Windows inteiro.
-    child: entrega ao controle certo dentro da janela; False = à janela em si.
-    Aceita "with": no fim, solta o que ficou apertado.
 
-Métodos (method)
-  post      PostMessage, segundo plano (padrão com alvo)
-  message   SendMessage, segundo plano, espera a janela processar
-  attach    post + estado do teclado do alvo, segundo plano
-  send      SendInput, precisa de foco (padrão sem alvo)
-  scan      SendInput só com scan code, precisa de foco
-  cursor    SetCursorPos para mover, o resto como send
+================================================================================
+ 3. PROCESS (proc.) - ler e escrever memória
+================================================================================
 
-Janela
-  hwnd: int | None
-  is_foreground: bool                             precisa de alvo
-  activate(timeout: float = 1.0)                  traz para o primeiro plano
-  fake_focus()                                    avisa que tem foco, sem mudá-lo
+--- Abrir ----------------------------------------------------------------------
 
-Teclado
-  press(key: str | int, hold: float = 0.06, method: str = None)
-  key_down(key: str | int, method: str = None)
-  key_up(key: str | int, method: str = None)
-  write(text: str, interval: float = 0.0, mode: str = "char", method: str = None)
-      mode: "char" (caractere pronto), "keys" (teclas do layout),
-            "replace" (insere num campo), "settext" (troca o texto do campo)
+pk.Process.from_name(name)
+    Abre pelo nome: pk.Process.from_name("game.exe")
 
-Mouse (pixels da área cliente do alvo; da tela, sem alvo)
-  button: "left", "right", "middle", "x1" ou "x2"
+pk.Process(pid)
+    Abre pelo PID: pk.Process(1234)
 
-  move_to(x: float, y: float, duration: float = 0.0, method: str = None)
-  move_rel(dx: int, dy: int)                      mouse real, relativo
-  click(x: float = None, y: float = None, button: str = "left", count: int = 1,
-        hold: float = 0.06, interval: float = 0.06, method: str = None)
-  mouse_down(x: float = None, y: float = None, button: str = "left", method: str = None)
-  mouse_up(x: float = None, y: float = None, button: str = "left", method: str = None)
-  drag(x1: float, y1: float, x2: float, y2: float, button: str = "left",
-       duration: float = 0.2, hold: float = 0.06, method: str = None)
-  scroll(amount: float, x: float = None, y: float = None,
-         horizontal: bool = False, method: str = None)
-      amount positivo sobe (ou vai para a direita, com horizontal).
+proc.pid
+    PID do processo aberto.
 
-  release_all()                                   solta tudo que este Input apertou
+--- Números --------------------------------------------------------------------
 
-Nomes de teclas (combos com +, por exemplo "ctrl+shift+a")
-  um caractere: "a", "1", ","        código virtual: 0x41
-  scan code: "sc:1e", "sc:e048"      f1 a f24
-  ctrl control lctrl rctrl  shift lshift rshift  alt lalt ralt altgr
-  win lwin rwin apps  enter return esc escape space tab backspace
-  up down left right  home end pageup pagedown insert delete del
-  capslock numlock scrolllock printscreen pause
-  numpad0 a numpad9  numpad_add numpad_subtract numpad_multiply numpad_divide
-  numpad_decimal numpad_enter numpad_clear numpad_up numpad_down numpad_left
-  numpad_right numpad_home numpad_end numpad_pageup numpad_pagedown
-  numpad_insert numpad_delete
-  volume_mute volume_down volume_up  media_next media_prev media_stop media_play
-  browser_back browser_forward
-  só em pk.key_pressed: mouse_left mouse_right mouse_middle mouse_x1 mouse_x2
+  Para ler:      valor = proc.read_i32(endereço)
+  Para escrever: proc.write_i32(endereço, valor)
+
+  Ler                  Escrever                O que é
+  -------------------  ----------------------  -------------------------------
+  read_i8(address)     write_i8(address, v)    1 byte,  -128 a 127
+  read_u8(address)     write_u8(address, v)    1 byte,  0 a 255
+  read_i16(address)    write_i16(address, v)   2 bytes, -32.768 a 32.767
+  read_u16(address)    write_u16(address, v)   2 bytes, 0 a 65.535
+  read_i32(address)    write_i32(address, v)   4 bytes, inteiro ("int" em C)
+  read_u32(address)    write_u32(address, v)   4 bytes, inteiro sem negativo
+  read_i64(address)    write_i64(address, v)   8 bytes, inteiro
+  read_u64(address)    write_u64(address, v)   8 bytes, inteiro sem negativo
+  read_f32(address)    write_f32(address, v)   4 bytes, decimal ("float" em C)
+  read_f64(address)    write_f64(address, v)   8 bytes, decimal ("double" em C)
+  read_bool(address)   write_bool(address, v)  1 byte,  True ou False
+  read_ptr(address)    (use write_u64)         8 bytes, um endereço (x64)
+
+--- Texto ----------------------------------------------------------------------
+
+read_string(address, max=64) -> str
+    Lê max bytes e devolve o texto até o primeiro byte zero (UTF-8).
+
+write_string(address, text, nul=True)
+    Escreve o texto em UTF-8. Com nul=True, põe um byte zero no fim.
+    Confira antes se o texto cabe no espaço do programa.
+
+--- Posição e matriz -----------------------------------------------------------
+
+read_vec3(address) -> (x, y, z)
+    Lê 3 decimais f32 seguidos, como a posição de um personagem.
+
+write_vec3(address, v)
+    Escreve os 3: proc.write_vec3(endereço, (1.0, 2.0, 3.0))
+
+read_mat4(address) -> list
+    Lê 16 decimais f32 seguidos, como a matriz da câmera.
+
+--- Bytes crus -----------------------------------------------------------------
+
+read_bytes(address, size) -> bytes
+    Lê size bytes.
+
+write_bytes(address, data)
+    Escreve os bytes: proc.write_bytes(endereço, b"\x90\x90")
+
+--- Vários de uma vez (mais rápido que um por um) ------------------------------
+
+read_batch(addresses, size) -> list
+    Lê size bytes de cada endereço: [bytes, bytes, ...]
+
+read_batch_f32(addresses) -> list
+    Lê um f32 de cada endereço: [float, float, ...]
+
+write_batch(items)
+    Escreve vários: proc.write_batch([(end1, b"\x01"), (end2, b"\xff")])
+    Se um falhar, os anteriores já foram escritos.
+
+--- Ponteiros ------------------------------------------------------------------
+
+read_ptr_chain(base, offsets) -> int
+    Segue uma cadeia de ponteiros e devolve o endereço final.
+    proc.read_ptr_chain(base, [0x18, 0x40, 0x8]) faz:
+        a = read_ptr(base + 0x18)
+        a = read_ptr(a + 0x40)
+        devolve a + 0x8          (o último só é somado)
+
+--- Módulos (o .exe e as .dll) e regiões ---------------------------------------
+
+module_base(name) -> int
+    Onde o módulo começa na memória. O resultado fica guardado em cache.
+
+clear_module_cache()
+    Esquece o cache. Use se uma DLL foi recarregada.
+
+list_modules() -> list
+    Módulos carregados: [(nome, início, tamanho), ...]
+
+regions() -> list
+    Partes da memória que dá para ler: [(início, tamanho, proteção), ...]
+    Proteção: r = ler, w = escrever, x = executar. Exemplo: "rw-".
+
+--- Procurar um padrão de bytes (AOB scan) -------------------------------------
+
+  pattern é um texto em hexadecimal; ?? vale qualquer byte:
+      "48 8B 05 ?? ?? ?? ??"
+
+  Onde procurar           Só o primeiro           Todos
+  ----------------------  ----------------------  ------------------------
+  Um trecho               aob_scan                aob_scan_all
+  Um módulo               aob_scan_module         aob_scan_module_all
+  Toda a memória legível  aob_scan_regions        aob_scan_regions_all
+
+  "Só o primeiro" devolve o endereço, ou None se não achar.
+  "Todos" devolve uma lista, vazia se não achar.
+
+aob_scan(pattern, start, size) -> int ou None
+aob_scan_all(pattern, start, size) -> list
+    Procura em size bytes a partir de start. O trecho todo precisa ser legível.
+
+aob_scan_module(module, pattern) -> int ou None
+aob_scan_module_all(module, pattern) -> list
+    proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")
+
+aob_scan_regions(pattern, prot=None) -> int ou None
+aob_scan_regions_all(pattern, prot=None) -> list
+    prot limita a busca: "rw-" (dados), "r-x" (código), "r--" ou "rwx".
+
+    Nos _all de módulo e de toda a memória, mais de 1.000.000 de resultados
+    é erro.
+
+
+================================================================================
+ 4. OVERLAY (ov.) - desenhar por cima de uma janela
+================================================================================
+
+pk.Overlay(target, foreground_only=True, partial=False)
+    target            título da janela ("Meu Jogo") ou PID (1234)
+    foreground_only   True: só aparece com a janela em primeiro plano
+    partial           True: basta um pedaço do título, se só uma janela o tiver
+
+    Use o overlay só na thread que o criou.
+
+--- Cada quadro ----------------------------------------------------------------
+
+begin() -> bool
+    Começa um quadro. Devolve False quando a janela fechou.
+
+end()
+    Mostra o quadro e espera o monitor (vsync).
+
+ov.size
+    (largura, altura) da área da janela.
+
+--- Desenhar (entre begin e end) -----------------------------------------------
+
+  Cores: 0xRRGGBBAA (vermelho, verde, azul, opacidade)
+      0xFF0000FF vermelho    0x00FF00FF verde     0x0000FFFF azul
+      0xFFFFFFFF branco      0x000000FF preto     0xFF000080 vermelho meio
+                                                             transparente
+
+  thickness = espessura da linha.  fill=True = preenchido.
+  O ponto (0, 0) é o canto de cima, à esquerda, da área da janela.
+
+rect(x, y, w, h, color, thickness=1.0, fill=False)
+    Retângulo. (x, y) é o canto de cima, à esquerda.
+
+line(x1, y1, x2, y2, color, thickness=1.0)
+    Linha de (x1, y1) a (x2, y2).
+
+circle(x, y, radius, color, thickness=1.0, fill=False)
+    Círculo. (x, y) é o centro.
+
+text(x, y, text, size=14.0, color=0xFFFFFFFF, font="Segoe UI")
+    Texto.
+
+text_size(text, size=14.0, font="Segoe UI") -> (largura, altura)
+    Espaço que o texto ocupa. Serve para centralizar.
+
+load_image(path) -> int
+    Carrega PNG, JPEG, BMP... e devolve um id. Carregue uma vez, fora do laço.
+
+image(id, x, y, w=None, h=None, opacity=1.0)
+    Desenha a imagem. Sem w e h, usa o tamanho original.
+    opacity: 0.0 (invisível) a 1.0.
+
+
+================================================================================
+ 5. INPUT (inp.) - teclado e mouse
+================================================================================
+
+pk.Input(target=None, method=None, *, hwnd=None, partial=False, child=True)
+    target    título da janela ou PID
+    method    como enviar (tabela abaixo)
+    hwnd      a janela direto pelo número, no lugar de target
+    partial   True: basta um pedaço do título, se só uma janela o tiver
+    child     True: envia ao controle certo dentro da janela
+              False: envia à janela em si
+
+    Sem target e sem hwnd, age no Windows inteiro (em quem tiver o foco).
+    hwnd, partial e child só pelo nome: pk.Input(hwnd=1234)
+
+    Com "with", solta no fim tudo o que ficou apertado:
+        with pk.Input("Título") as inp:
+            inp.key_down("shift")
+            inp.click(10, 10)
+
+--- Métodos: qual usar? --------------------------------------------------------
+
+  Método    Segundo plano?  Quando usar
+  --------  --------------  --------------------------------------------------
+  post      sim             comece por este (padrão com janela alvo)
+  message   sim             controles comuns; espera a janela processar
+  attach    sim             janela que ignora Ctrl e Shift no post
+  send      não             como teclado e mouse reais (padrão sem alvo)
+  scan      não             jogos (DirectInput e Raw Input)
+  cursor    não             quando o movimento do mouse no send não funciona
+
+  "Não" = a janela precisa estar em primeiro plano. Use inp.activate() antes.
+  O method pode mudar só em uma chamada: inp.press("w", method="scan")
+  Não sabe qual funciona? python examples/input_probe.py "Título" f1
+
+--- Janela ---------------------------------------------------------------------
+
+inp.hwnd
+    Número da janela alvo, ou None.
+
+inp.is_foreground
+    True se o alvo está em primeiro plano. Precisa de alvo.
+
+activate(timeout=1.0)
+    Traz a janela para o primeiro plano. Dá erro se o Windows não deixar.
+
+fake_focus()
+    Avisa a janela que ela tem o foco, sem mudar o foco de verdade.
+
+--- Teclado --------------------------------------------------------------------
+
+press(key, hold=0.06, method=None)
+    Aperta e solta: inp.press("f1"), inp.press("ctrl+shift+a")
+    hold é quanto tempo fica apertada.
+
+key_down(key, method=None)
+    Aperta e deixa apertada.
+
+key_up(key, method=None)
+    Solta.
+
+write(text, interval=0.0, mode="char", method=None)
+    Digita um texto. interval é a pausa entre os caracteres.
+    mode:
+        "char"      envia o caractere pronto; aceita acentos e emoji
+        "keys"      aperta as teclas do layout do teclado
+        "replace"   insere em um campo de texto comum do Windows
+        "settext"   troca todo o texto do campo
+
+--- Mouse ----------------------------------------------------------------------
+
+  x e y contam a partir do canto de cima, à esquerda, da área da janela
+  (da tela, se não houver alvo).
+  button: "left", "right", "middle", "x1" ou "x2" (botões laterais).
+
+click(x=None, y=None, button="left", count=1, hold=0.06, interval=0.06,
+      method=None)
+    Clica. count=2 clica duas vezes; interval é a pausa entre os cliques.
+    Sem x e y, clica na última posição.
+
+mouse_down(x=None, y=None, button="left", method=None)
+    Aperta o botão e deixa apertado.
+
+mouse_up(x=None, y=None, button="left", method=None)
+    Solta o botão.
+
+move_to(x, y, duration=0.0, method=None)
+    Move até (x, y). Com duration, vai aos poucos.
+
+move_rel(dx, dy)
+    Move o mouse de verdade a partir de onde está (câmera de jogo).
+
+drag(x1, y1, x2, y2, button="left", duration=0.2, hold=0.06, method=None)
+    Arrasta de (x1, y1) até (x2, y2). hold é a espera antes e depois de mover.
+
+scroll(amount, x=None, y=None, horizontal=False, method=None)
+    Roda do mouse: 3 sobe, -3 desce. Com horizontal=True, positivo vai para
+    a direita.
+
+--- Soltar tudo ----------------------------------------------------------------
+
+release_all()
+    Solta todas as teclas e botões que este Input apertou.
+
+
+================================================================================
+ 6. NOMES DAS TECLAS
+================================================================================
+
+  Combos com +:  "ctrl+c"   "ctrl+shift+a"   "alt+f4"
+
+  Letras e números   "a" "b" "1" "2" e outros caracteres do teclado
+  Função             f1 a f24
+  Modificadores      ctrl lctrl rctrl control    shift lshift rshift
+                     alt lalt ralt altgr         win lwin rwin apps
+  Comuns             enter return  esc escape  space  tab  backspace
+  Setas              up down left right
+  Navegação          home end pageup pagedown insert delete del
+  Travas e outras    capslock numlock scrolllock printscreen pause
+  Numérico           numpad0 a numpad9
+                     numpad_add numpad_subtract numpad_multiply numpad_divide
+                     numpad_decimal numpad_enter
+  Numérico com o     numpad_up numpad_down numpad_left numpad_right
+  NumLock desligado  numpad_home numpad_end numpad_pageup numpad_pagedown
+                     numpad_insert numpad_delete numpad_clear
+  Mídia              volume_mute volume_down volume_up
+                     media_play media_next media_prev media_stop
+  Navegador          browser_back browser_forward
+
+  Avançado           código virtual: 0x41      scan code: "sc:1e" ou "sc:e048"
+
+  Só em pk.key_pressed (botões do mouse):
+                     mouse_left mouse_right mouse_middle mouse_x1 mouse_x2
+
+
+================================================================================
+ 7. ERROS
+================================================================================
+
+pk.MemoryError
+    Processo, memória ou busca: endereço inválido, processo fechado, acesso
+    negado... Não é o MemoryError do Python; use o nome com pk.:
+
+        try:
+            vida = proc.read_f32(endereço)
+        except pk.MemoryError as e:
+            print(e)
+
+RuntimeError
+    Overlay e Input: janela não encontrada, fechada, fora do primeiro plano...
+
+ValueError
+    Overlay e Input: valor inválido, como uma tecla que não existe.
