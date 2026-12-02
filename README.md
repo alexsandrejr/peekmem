@@ -94,8 +94,9 @@ peekmem/
 pip install peekmem
 ```
 
-Wheel pronta para Windows x64 (Python 3.8+). Em Windows de outra arquitetura o pip
-compila do fonte e precisa de Rust 1.83+.
+Wheel pronta para Windows x64 (Python 3.8+). Em Windows de outra arquitetura,
+compile do fonte com Rust 1.83+:
+`pip install git+https://github.com/alexsandrejr/peekmem`.
 
 ## Build
 

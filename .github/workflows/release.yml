@@ -24,6 +24,8 @@ jobs:
     needs: version
     uses: ./.github/workflows/ci.yml
 
+  # So a wheel, sem sdist: assim o pip fora do Windows fica na 0.3.0 em vez de
+  # baixar um fonte que nao compila la.
   publish:
     needs: build
     runs-on: ubuntu-24.04
@@ -33,6 +35,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          name: wheel
           path: dist
-          merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1

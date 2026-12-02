@@ -170,3 +170,5 @@ git push origin vX.Y.Z
 ```
 
 O workflow confere se a tag bate com a versão, compila, testa e só então publica.
+Publica só a wheel de Windows, sem sdist: com sdist, o pip no Linux tentaria compilar
+e falharia, em vez de ficar na 0.3.0.
