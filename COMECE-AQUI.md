@@ -14,6 +14,12 @@ performance no Linux (os de batch, no Windows, estão na seção 5.2): leitura a
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
 FFI compilou sem alteração; 5/5 testes Rust também passam.
 
+**Publicado:** 0.1.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+Código em https://github.com/alexsandrejr/peekmem.
+
+**CI:** `.github/workflows/ci.yml` compila as wheels de Linux e Windows e roda os
+testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
+
 **Batch de leitura: feito** (`read_batch`, `read_batch_f32`).
 
 **Enumeração de regiões: feita** (`regions`, `aob_scan_module`).
@@ -148,6 +154,9 @@ peekmem/
 ---
 
 ## Publicar
+
+Antes: aumente a versão em `Cargo.toml` e `pyproject.toml` (a 0.1.0 não pode ser
+reenviada). A wheel de Linux sai dos artefatos da CI.
 
 Wheel abi3 (uma só para Python 3.8+). O `RUSTFLAGS` tira do binário os caminhos
 da máquina que compila.

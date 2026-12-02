@@ -99,8 +99,13 @@ try:
     print("\n-- escrita (o alvo precisa VER a mudanca) --")
     p.write_f32(a["f32"], 999.5)
     check("write_f32 relido", round(p.read_f32(a["f32"]), 3), 999.5)
-    time.sleep(0.4)
-    check("alvo confirma", open(STATUS).read(), "999.5")
+    # o alvo reescreve o arquivo a cada 50 ms: repete ate ver o valor (ou 5 s),
+    # porque uma leitura unica pode cair no instante em que ele esta vazio
+    seen, limit = None, time.time() + 5
+    while seen != "999.5" and time.time() < limit:
+        time.sleep(0.05)
+        with open(STATUS) as fh: seen = fh.read()
+    check("alvo confirma", seen, "999.5")
 
     p.write_i32(a["i32"], -5)
     check("write_i32", p.read_i32(a["i32"]), -5)
