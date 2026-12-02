@@ -30,6 +30,9 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **O que falta agora:** nada pendente no roadmap.
 
+**Foco só em Windows (02/12/2026):** o desenvolvimento para Linux parou. O que já
+existe fica como está; novidades saem só para Windows.
+
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
 `aob_scan`. Detalhes e racional na seção 2 do `peekmem-plano.md`.
@@ -149,7 +152,7 @@ peekmem/
 
 **Onde mexer pra cada coisa:**
 - novo tipo de leitura → `process.rs` (wrapper de 1 linha sobre `read_pod`)
-- nova syscall/API de SO → `raw.rs`, nos **dois** módulos (`win` e `unix`)
+- nova syscall/API de SO → `raw.rs`, módulo `win` (o `unix` está parado)
 - lógica de scan → `scan.rs`
 - nova mensagem de erro → `error.rs`
 - qualquer método novo → espelhar em `peekmem.pyi`
