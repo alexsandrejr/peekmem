@@ -24,7 +24,9 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **Enumeração de regiões: feita** (`regions`, `aob_scan_module`).
 
-**O que falta agora:** terminar o overlay Direct2D (branch `overlay`, seção 5.4 do plano).
+**Overlay Direct2D: feito** na branch `overlay` (seção 5.4 do plano), versão 0.2.0.
+
+**O que falta agora:** levar a `overlay` para a `main` e lançar a 0.2.0.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -80,7 +82,7 @@ Resultado esperado: `RESULTADO: 46 passaram, 0 falharam`.
 
 Prioridade clara, pelo que o benchmark mostrou:
 
-1. **Overlay Direct2D**. Seção 5.4.
+1. **Lançar a 0.2.0** (seção "Publicar").
 
 ---
 

@@ -8,9 +8,9 @@
 //! GIL liberado durante o desenho e a espera do vsync.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
 use windows::core::{w, Interface, Result, PCWSTR};
@@ -30,6 +30,10 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("peekmem_overlay");
+/// Quanto tempo insistir em recriar a GPU antes de virar erro.
+const GPU_RETRY: Duration = Duration::from_secs(5);
+/// Teto do cache de fontes (tamanho animado criaria formatos sem fim).
+const MAX_FORMATS: usize = 64;
 
 fn os_err(e: windows::core::Error) -> PyErr {
     PyRuntimeError::new_err(format!("overlay failed: {e}"))
@@ -55,52 +59,27 @@ impl Drop for DpiScope {
 enum Cmd {
     Rect { r: D2D_RECT_F, color: u32, thickness: f32, fill: bool },
     Line { a: D2D_POINT_2F, b: D2D_POINT_2F, color: u32, thickness: f32 },
-    Text { x: f32, y: f32, text: Vec<u16>, color: u32, size: f32 },
+    Circle { e: D2D1_ELLIPSE, color: u32, thickness: f32, fill: bool },
+    Text { x: f32, y: f32, text: Vec<u16>, color: u32, size: f32, font: String },
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(h, msg, wp, lp) }
 }
 
-/// Janela + GPU. Separado do pyclass pra poder ir pra dentro do allow_threads.
-struct Inner {
-    target: HWND,
-    hwnd: HWND,
-    tid: u32,
-    /// (x, y, largura, altura) atual na tela.
-    area: (i32, i32, i32, i32),
-    visible: bool,
+/// Tudo que depende da GPU: pode ser jogado fora e recriado se ela cair.
+struct Gpu {
     swap: IDXGISwapChain1,
     ctx: ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
-    dwrite: IDWriteFactory,
-    /// Formato de texto por tamanho de fonte (bits do f32).
-    formats: HashMap<u32, IDWriteTextFormat>,
-    cmds: Vec<Cmd>,
+    size: (i32, i32),
     // O compositor para de mostrar a janela se estes forem soltos.
     _dcomp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
 }
 
-// SAFETY: toda chamada publica confere que esta na thread criadora (`check`), e o
-// allow_threads roda o closure nessa mesma thread. Fora dela so acontece o Drop,
-// que nao usa a janela diretamente.
-unsafe impl Send for Inner {}
-
-impl Inner {
-    fn new(target: HWND) -> Result<Self> {
-        let _dpi = DpiScope::enter();
+impl Gpu {
+    unsafe fn new(hwnd: HWND) -> Result<Self> {
         unsafe {
-            let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
-            // Falha se a classe ja existe (segundo Overlay): pode ignorar.
-            RegisterClassExW(&WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(wndproc),
-                hInstance: hinst,
-                lpszClassName: CLASS,
-                ..Default::default()
-            });
-
-            // GPU antes da janela: se falhar aqui nao sobra janela orfa.
             let d3d = create_d3d()?;
             let dxgi: IDXGIDevice = d3d.cast()?;
             let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
@@ -124,112 +103,26 @@ impl Inner {
             // ClearType precisa de fundo opaco; aqui o fundo e transparente.
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = ctx.CreateSolidColorBrush(&color_f(0xFFFF_FFFF), None)?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
-
-            let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW
-                    | WS_EX_NOACTIVATE
-                    | WS_EX_LAYERED
-                    | WS_EX_TRANSPARENT
-                    | WS_EX_TOPMOST
-                    | WS_EX_NOREDIRECTIONBITMAP,
-                CLASS,
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                hinst,
-                None,
-            )?;
-            let attach = || -> Result<_> {
-                let t = dcomp.CreateTargetForHwnd(hwnd, true)?;
-                let v = dcomp.CreateVisual()?;
-                v.SetContent(&swap)?;
-                t.SetRoot(&v)?;
-                dcomp.Commit()?;
-                Ok((t, v))
-            };
-            let (t, v) = attach().inspect_err(|_| {
-                let _ = DestroyWindow(hwnd);
-            })?;
-
-            let mut me = Self {
-                target,
-                hwnd,
-                tid: GetCurrentThreadId(),
-                area: (0, 0, 0, 0),
-                visible: false,
-                swap,
-                ctx,
-                brush,
-                dwrite,
-                formats: HashMap::new(),
-                cmds: Vec::new(),
-                _dcomp: (dcomp, t, v),
-            };
-            me.follow()?;
-            Ok(me)
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            dcomp.Commit()?;
+            Ok(Self { swap, ctx, brush, size: (0, 0), _dcomp: (dcomp, target, visual) })
         }
     }
 
-    /// Alinha o overlay com a area cliente do alvo. False se o alvo fechou.
-    fn follow(&mut self) -> Result<bool> {
-        let _dpi = DpiScope::enter();
-        unsafe {
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE).as_bool() {
-                DispatchMessageW(&msg);
-            }
-
-            let alive = IsWindow(self.target).as_bool();
-            let mut rc = RECT::default();
-            let shown = alive
-                && IsWindowVisible(self.target).as_bool()
-                && !IsIconic(self.target).as_bool()
-                && GetClientRect(self.target, &mut rc).is_ok()
-                && rc.right > 0
-                && rc.bottom > 0;
-            if !shown {
-                if self.visible {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
-                    self.visible = false;
-                }
-                return Ok(alive);
-            }
-
-            let mut p = POINT::default();
-            let _ = ClientToScreen(self.target, &mut p);
-            let area = (p.x, p.y, rc.right, rc.bottom);
-            if (area.2, area.3) != (self.area.2, self.area.3) {
-                self.resize(area.2 as u32, area.3 as u32)?;
-            }
-            if area != self.area || !self.visible {
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    area.0,
-                    area.1,
-                    area.2,
-                    area.3,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                )?;
-                self.area = area;
-                self.visible = true;
-            }
-            Ok(true)
-        }
-    }
-
-    unsafe fn resize(&mut self, w: u32, h: u32) -> Result<()> {
+    unsafe fn resize(&mut self, w: i32, h: i32) -> Result<()> {
         unsafe {
             self.ctx.SetTarget(None);
-            self.swap
-                .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            self.swap.ResizeBuffers(
+                0,
+                w as u32,
+                h as u32,
+                DXGI_FORMAT_UNKNOWN,
+                DXGI_SWAP_CHAIN_FLAG(0),
+            )?;
             let surface: IDXGISurface = self.swap.GetBuffer(0)?;
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -244,51 +137,18 @@ impl Inner {
             let bmp = self.ctx.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
             self.ctx.SetTarget(&bmp);
         }
+        self.size = (w, h);
         Ok(())
     }
 
-    fn format(&mut self, size: f32) -> Result<IDWriteTextFormat> {
-        if let Some(f) = self.formats.get(&size.to_bits()) {
-            return Ok(f.clone());
-        }
-        let f = unsafe {
-            let f = self.dwrite.CreateTextFormat(
-                w!("Segoe UI"),
-                None,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,
-                DWRITE_FONT_STRETCH_NORMAL,
-                size,
-                w!(""),
-            )?;
-            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-            f
-        };
-        self.formats.insert(size.to_bits(), f.clone());
-        Ok(f)
-    }
-
-    /// Desenha os comandos anotados e apresenta, esperando o vsync.
-    fn flush(&mut self) -> Result<()> {
-        let cmds = std::mem::take(&mut self.cmds);
-        if !self.visible {
-            // Sem quadro pra apresentar nao ha vsync: nao queimar CPU.
-            std::thread::sleep(Duration::from_millis(16));
-            return Ok(());
-        }
-        // Formatos antes do BeginDraw: um erro no meio deixaria o desenho aberto.
-        let mut formats = Vec::new();
-        for c in &cmds {
-            if let Cmd::Text { size, .. } = c {
-                formats.push(self.format(*size)?);
-            }
-        }
+    /// Desenha e apresenta, esperando o vsync. `formats`: um por texto, na ordem.
+    unsafe fn draw(&self, cmds: &[Cmd], formats: &[IDWriteTextFormat]) -> Result<()> {
         let mut formats = formats.iter();
         unsafe {
             let (ctx, brush) = (&self.ctx, &self.brush);
             ctx.BeginDraw();
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
-            for c in &cmds {
+            for c in cmds {
                 match c {
                     Cmd::Rect { r, color, thickness, fill } => {
                         brush.SetColor(&color_f(*color));
@@ -296,6 +156,14 @@ impl Inner {
                             ctx.FillRectangle(r, brush);
                         } else {
                             ctx.DrawRectangle(r, brush, *thickness, None);
+                        }
+                    }
+                    Cmd::Circle { e, color, thickness, fill } => {
+                        brush.SetColor(&color_f(*color));
+                        if *fill {
+                            ctx.FillEllipse(e, brush);
+                        } else {
+                            ctx.DrawEllipse(e, brush, *thickness, None);
                         }
                     }
                     Cmd::Line { a, b, color, thickness } => {
@@ -322,6 +190,267 @@ impl Inner {
                 std::thread::sleep(Duration::from_millis(16));
             }
             hr.ok()
+        }
+    }
+}
+
+/// A GPU caiu (driver reiniciado, placa trocada)? Entao basta recriar tudo.
+fn is_device_lost(e: &windows::core::Error) -> bool {
+    [
+        D2DERR_RECREATE_TARGET,
+        DXGI_ERROR_DEVICE_REMOVED,
+        DXGI_ERROR_DEVICE_RESET,
+        DXGI_ERROR_DEVICE_HUNG,
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    ]
+    .contains(&e.code())
+}
+
+/// Maior janela visivel e sem dono de um processo.
+fn window_of_pid(pid: u32) -> Option<HWND> {
+    struct Search {
+        pid: u32,
+        best: Option<(i64, HWND)>,
+    }
+    unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let s = &mut *(lp.0 as *mut Search);
+            let mut owner_pid = 0;
+            GetWindowThreadProcessId(h, Some(&mut owner_pid));
+            let mut rc = RECT::default();
+            // GetWindow da erro quando nao ha dono, que e o que queremos.
+            if owner_pid == s.pid
+                && IsWindowVisible(h).as_bool()
+                && GetWindow(h, GW_OWNER).is_err()
+                && GetWindowRect(h, &mut rc).is_ok()
+            {
+                let size = (rc.right - rc.left) as i64 * (rc.bottom - rc.top) as i64;
+                if size > 0 && s.best.is_none_or(|(b, _)| size > b) {
+                    s.best = Some((size, h));
+                }
+            }
+        }
+        TRUE
+    }
+    let mut s = Search { pid, best: None };
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut s as *mut Search as isize));
+    }
+    s.best.map(|(_, h)| h)
+}
+
+/// Janela + GPU. Separado do pyclass pra poder ir pra dentro do allow_threads.
+struct Inner {
+    target: HWND,
+    hwnd: HWND,
+    tid: u32,
+    /// So aparece com o alvo em primeiro plano.
+    foreground_only: bool,
+    /// (x, y, largura, altura) atual na tela.
+    area: (i32, i32, i32, i32),
+    visible: bool,
+    /// None enquanto a GPU estiver caida.
+    gpu: Option<Gpu>,
+    /// Primeira falha da GPU desde o ultimo quadro que deu certo.
+    lost_since: Option<Instant>,
+    dwrite: IDWriteFactory,
+    /// Formato de texto por fonte e tamanho (bits do f32).
+    formats: HashMap<(String, u32), IDWriteTextFormat>,
+    cmds: Vec<Cmd>,
+}
+
+// SAFETY: toda chamada publica confere que esta na thread criadora (`check`), e o
+// allow_threads roda o closure nessa mesma thread. Fora dela so acontece o Drop,
+// que nao usa a janela diretamente.
+unsafe impl Send for Inner {}
+
+impl Inner {
+    fn new(target: HWND, foreground_only: bool) -> Result<Self> {
+        let _dpi = DpiScope::enter();
+        unsafe {
+            let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
+            // Falha se a classe ja existe (segundo Overlay): pode ignorar.
+            RegisterClassExW(&WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst,
+                lpszClassName: CLASS,
+                ..Default::default()
+            });
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOREDIRECTIONBITMAP,
+                CLASS,
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                hinst,
+                None,
+            )?;
+            // Daqui pra frente o Drop destroi a janela se algo falhar.
+            let mut me = Self {
+                target,
+                hwnd,
+                tid: GetCurrentThreadId(),
+                foreground_only,
+                area: (0, 0, 0, 0),
+                visible: false,
+                gpu: None,
+                lost_since: None,
+                dwrite,
+                formats: HashMap::new(),
+                cmds: Vec::new(),
+            };
+            me.gpu = Some(Gpu::new(hwnd)?);
+            me.follow()?;
+            Ok(me)
+        }
+    }
+
+    /// Larga a GPU caida pra ser recriada. Devolve o erro se nao for queda, ou se
+    /// ela nao voltou dentro de GPU_RETRY.
+    fn gpu_failed(&mut self, e: windows::core::Error) -> Result<()> {
+        if !is_device_lost(&e) && self.lost_since.is_none() {
+            return Err(e);
+        }
+        self.gpu = None;
+        match self.lost_since.get_or_insert_with(Instant::now).elapsed() {
+            t if t > GPU_RETRY => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// GPU viva e do tamanho certo (recria ou redimensiona se precisar).
+    unsafe fn prepare_gpu(&mut self, w: i32, h: i32) -> Result<()> {
+        if self.gpu.is_none() {
+            match unsafe { Gpu::new(self.hwnd) } {
+                Ok(g) => self.gpu = Some(g),
+                Err(e) => return self.gpu_failed(e),
+            }
+        }
+        if let Some(g) = self.gpu.as_mut().filter(|g| g.size != (w, h)) {
+            if let Err(e) = unsafe { g.resize(w, h) } {
+                return self.gpu_failed(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Alvo (ou uma janela dele, como um dialogo) em primeiro plano?
+    unsafe fn in_foreground(&self) -> bool {
+        unsafe {
+            let fg = GetForegroundWindow();
+            !fg.is_invalid()
+                && GetAncestor(fg, GA_ROOTOWNER) == GetAncestor(self.target, GA_ROOTOWNER)
+        }
+    }
+
+    /// Alinha o overlay com a area cliente do alvo. False se o alvo fechou.
+    fn follow(&mut self) -> Result<bool> {
+        let _dpi = DpiScope::enter();
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+
+            let alive = IsWindow(self.target).as_bool();
+            let mut rc = RECT::default();
+            let shown = alive
+                && IsWindowVisible(self.target).as_bool()
+                && !IsIconic(self.target).as_bool()
+                && (!self.foreground_only || self.in_foreground())
+                && GetClientRect(self.target, &mut rc).is_ok()
+                && rc.right > 0
+                && rc.bottom > 0;
+            if !shown {
+                if self.visible {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                    self.visible = false;
+                }
+                return Ok(alive);
+            }
+
+            let mut p = POINT::default();
+            let _ = ClientToScreen(self.target, &mut p);
+            let area = (p.x, p.y, rc.right, rc.bottom);
+            self.prepare_gpu(area.2, area.3)?;
+            if area != self.area || !self.visible {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    area.0,
+                    area.1,
+                    area.2,
+                    area.3,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                )?;
+                self.area = area;
+                self.visible = true;
+            }
+            Ok(true)
+        }
+    }
+
+    fn format(&mut self, font: &str, size: f32) -> Result<IDWriteTextFormat> {
+        let key = (font.to_string(), size.to_bits());
+        if let Some(f) = self.formats.get(&key) {
+            return Ok(f.clone());
+        }
+        let wide: Vec<u16> = font.encode_utf16().chain([0]).collect();
+        let f = unsafe {
+            let f = self.dwrite.CreateTextFormat(
+                PCWSTR(wide.as_ptr()),
+                None,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!(""),
+            )?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f
+        };
+        if self.formats.len() >= MAX_FORMATS {
+            self.formats.clear();
+        }
+        self.formats.insert(key, f.clone());
+        Ok(f)
+    }
+
+    /// Desenha os comandos anotados e apresenta, esperando o vsync.
+    fn flush(&mut self) -> Result<()> {
+        let cmds = std::mem::take(&mut self.cmds);
+        // Formatos antes de desenhar: um erro no meio deixaria o desenho aberto.
+        let mut formats = Vec::new();
+        for c in &cmds {
+            if let Cmd::Text { font, size, .. } = c {
+                formats.push(self.format(font, *size)?);
+            }
+        }
+        match &self.gpu {
+            Some(gpu) if self.visible => match unsafe { gpu.draw(&cmds, &formats) } {
+                Ok(()) => {
+                    self.lost_since = None;
+                    Ok(())
+                }
+                Err(e) => self.gpu_failed(e),
+            },
+            _ => {
+                // Sem quadro pra apresentar nao ha vsync: nao queimar CPU.
+                std::thread::sleep(Duration::from_millis(16));
+                Ok(())
+            }
         }
     }
 }
@@ -365,6 +494,13 @@ fn color_f(c: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: ch(24), g: ch(16), b: ch(8), a: ch(0) }
 }
 
+/// Alvo do overlay: titulo exato da janela ou PID.
+#[derive(FromPyObject)]
+enum Target {
+    Pid(u32),
+    Title(String),
+}
+
 #[pyclass(module = "peekmem")]
 pub struct Overlay {
     inner: Inner,
@@ -389,14 +525,21 @@ impl Overlay {
 
 #[pymethods]
 impl Overlay {
-    /// Overlay sobre a janela com exatamente este titulo.
+    /// Overlay sobre uma janela: titulo exato (str) ou PID (int).
     #[new]
-    fn new(title: &str) -> PyResult<Self> {
-        let wide: Vec<u16> = title.encode_utf16().chain([0]).collect();
-        // O codigo de erro do FindWindowW nao diz nada util aqui.
-        let target = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) }
-            .map_err(|_| PyRuntimeError::new_err(format!("window {title:?} not found")))?;
-        Ok(Self { inner: Inner::new(target).map_err(os_err)? })
+    #[pyo3(signature = (target, foreground_only = true))]
+    fn new(target: Target, foreground_only: bool) -> PyResult<Self> {
+        let (found, what) = match target {
+            Target::Pid(pid) => (window_of_pid(pid), format!("no visible window for pid {pid}")),
+            Target::Title(t) => {
+                let wide: Vec<u16> = t.encode_utf16().chain([0]).collect();
+                // O codigo de erro do FindWindowW nao diz nada util aqui.
+                let h = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) };
+                (h.ok(), format!("window {t:?} not found"))
+            }
+        };
+        let hwnd = found.ok_or_else(|| PyRuntimeError::new_err(what))?;
+        Ok(Self { inner: Inner::new(hwnd, foreground_only).map_err(os_err)? })
     }
 
     /// Comeca um quadro. False quando a janela alvo fechou.
@@ -449,9 +592,82 @@ impl Overlay {
         self.push(Cmd::Line { a, b, color, thickness })
     }
 
-    #[pyo3(signature = (x, y, text, size = 14.0, color = 0xFFFF_FFFF))]
-    fn text(&mut self, x: f32, y: f32, text: &str, size: f32, color: u32) -> PyResult<()> {
+    #[pyo3(signature = (x, y, radius, color, thickness = 1.0, fill = false))]
+    fn circle(
+        &mut self,
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: u32,
+        thickness: f32,
+        fill: bool,
+    ) -> PyResult<()> {
+        let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius };
+        self.push(Cmd::Circle { e, color, thickness, fill })
+    }
+
+    /// Se a fonte nao existir, o Windows usa uma substituta.
+    #[pyo3(signature = (x, y, text, size = 14.0, color = 0xFFFF_FFFF, font = "Segoe UI"))]
+    fn text(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        size: f32,
+        color: u32,
+        font: &str,
+    ) -> PyResult<()> {
+        if !(size > 0.0 && size.is_finite()) {
+            return Err(PyValueError::new_err(format!("invalid text size: {size}")));
+        }
         let text = text.encode_utf16().collect();
-        self.push(Cmd::Text { x, y, text, color, size })
+        self.push(Cmd::Text { x, y, text, color, size, font: font.to_string() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Precisa de desktop. Rode com:
+    //   cargo test --no-default-features -- --ignored
+    #[test]
+    #[ignore = "precisa de desktop"]
+    fn recovers_from_device_loss() {
+        unsafe {
+            let target = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("peekmem test"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut ov = Inner::new(target, false).unwrap();
+            ov.flush().unwrap();
+
+            ov.gpu_failed(DXGI_ERROR_DEVICE_REMOVED.into()).unwrap();
+            assert!(ov.gpu.is_none());
+            ov.flush().unwrap(); // sem GPU: nao quebra
+            assert!(ov.follow().unwrap());
+            assert_eq!(ov.gpu.as_ref().unwrap().size, (64, 64));
+            ov.flush().unwrap();
+            assert!(ov.lost_since.is_none());
+
+            // Outro erro nao e engolido.
+            assert!(ov.gpu_failed(E_INVALIDARG.into()).is_err());
+            // Queda que nao volta vira erro.
+            ov.lost_since = Instant::now().checked_sub(GPU_RETRY * 2);
+            assert!(ov.gpu_failed(DXGI_ERROR_DEVICE_REMOVED.into()).is_err());
+            drop(ov);
+            DestroyWindow(target).unwrap();
+        }
     }
 }

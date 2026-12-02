@@ -27,7 +27,9 @@ mod overlay {
     #[pymethods]
     impl Overlay {
         #[new]
-        fn new(_title: &str) -> PyResult<Self> {
+        #[pyo3(signature = (target, foreground_only = true))]
+        fn new(target: &Bound<'_, PyAny>, foreground_only: bool) -> PyResult<Self> {
+            let _ = (target, foreground_only);
             Err(PyNotImplementedError::new_err("Overlay is only available on Windows"))
         }
     }

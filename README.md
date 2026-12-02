@@ -24,6 +24,25 @@ hit = proc.aob_scan("48 8B 05 ?? ?? ?? ??", base, 0x100000)
 hit = proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")  # modulo inteiro
 ```
 
+## Overlay (só Windows)
+
+Desenha por cima de outra janela com Direct2D, sem dependências extras. Não
+aparece na barra de tarefas nem no Alt+Tab, não recebe foco, e o clique atravessa.
+
+```python
+ov = pk.Overlay("Nome da janela")        # ou pk.Overlay(proc.pid)
+
+while ov.begin():                        # False quando o alvo fecha
+    ov.rect(100, 100, 50, 80, 0xFF0000FF, thickness=2)   # cores em 0xRRGGBBAA
+    ov.circle(125, 90, 8, 0xFF0000FF, fill=True)
+    ov.line(0, 0, 200, 200, 0x00FF00FF)
+    ov.text(100, 185, "HP 100", size=14, font="Consolas")
+    ov.end()                             # envia o quadro e espera o vsync
+```
+
+Só aparece com o alvo em primeiro plano; use `foreground_only=False` para mudar.
+Não aparece sobre tela cheia exclusiva.
+
 ## Decisões de performance
 
 | Decisão | Por quê |
@@ -112,4 +131,4 @@ Pendências no roadmap (`peekmem-plano.md`):
 - [x] compilar e rodar os testes no Windows
 - [x] batch de leitura (multi-iovec no Linux, agrupar contíguos no Windows)
 - [x] enumeração de regiões para scan em módulo inteiro
-- [ ] overlay em Direct2D (em andamento)
+- [x] overlay em Direct2D (só Windows)

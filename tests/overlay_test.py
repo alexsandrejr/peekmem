@@ -1,6 +1,7 @@
 """Teste do overlay (so Windows, precisa de desktop): abre uma janela alvo azul,
 desenha por cima e confere os pixels que chegaram na tela."""
 import ctypes, subprocess, sys, time
+import tkinter as tk
 from ctypes import wintypes as wt
 import peekmem as pk
 
@@ -49,6 +50,27 @@ def pixel(x, y):
     c = g.GetPixel(dc, ox + x, oy + y) & 0xFFFFFF  # 0xBBGGRR
     return (c & 0xFF) << 16 | (c & 0xFF00) | c >> 16
 
+u.GetWindowThreadProcessId.argtypes = [P, P]
+u.SetForegroundWindow.argtypes = [P]
+u.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+ENUM = ctypes.WINFUNCTYPE(wt.BOOL, P, wt.LPARAM)
+def all_overlays():
+    out = []
+    def visit(h, _):
+        name = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(P(h), name, 64)
+        if name.value == "peekmem_overlay": out.append(h)
+        return True
+    u.EnumWindows(ENUM(visit), 0)
+    return out
+def focus(h):
+    """Da o foco a `h`: so quem tem o foco pode passar, entao anexa a thread dele."""
+    cur = ctypes.windll.kernel32.GetCurrentThreadId()
+    owner = u.GetWindowThreadProcessId(u.GetForegroundWindow(), None)
+    u.AttachThreadInput(cur, owner, True)
+    u.SetForegroundWindow(h)
+    u.AttachThreadInput(cur, owner, False)
+
 proc = subprocess.Popen([sys.executable, "-c", TARGET])
 try:
     for _ in range(100):
@@ -57,9 +79,10 @@ try:
         time.sleep(0.05)
     time.sleep(0.7)
     fg = u.GetForegroundWindow()
-    ov = pk.Overlay(TITLE)
+    ov = pk.Overlay(TITLE, foreground_only=False)
     check("foco nao roubado", u.GetForegroundWindow(), fg)
 
+    FONT = "Segoe UI"
     def frames(n=20):
         for _ in range(n):
             if not ov.begin(): return False
@@ -68,6 +91,9 @@ try:
             ov.line(50, 200, 350, 200, 0xFFFF00FF, 5)
             ov.rect(250, 50, 60, 60, 0xFF000080, fill=True)  # meio transparente
             ov.text(50, 230, "HP 100", 24)
+            ov.circle(180, 150, 20, 0x00FFFFFF, fill=True)
+            ov.circle(280, 150, 20, 0x00FFFFFF, thickness=4)
+            ov.text(200, 230, "WWWW", 24, font=FONT)
             ov.end()
         return True
     check("begin com alvo vivo", frames(), True)
@@ -81,6 +107,17 @@ try:
     check("alpha 50%", abs((c >> 16) - 128) < 4 and abs((c & 255) - 127) < 4, True)
     check("texto desenhado", any(pixel(x, y) != 0x0000FF for x in range(50, 130) for y in range(238, 258, 4)), True)
 
+    check("circulo cheio", hex(pixel(180, 150)), hex(0x00FFFF))
+    check("circulo contorno", (hex(pixel(260, 150)), hex(pixel(280, 150))), (hex(0x00FFFF), hex(0x0000FF)))
+    grid = lambda: [pixel(x, y) != 0x0000FF for x in range(200, 300, 3) for y in range(234, 260, 3)]
+    a = grid(); FONT = "Consolas"; frames(); time.sleep(0.2); b = grid()
+    check("fonte muda o texto", any(a) and any(b) and a != b, True)
+    for size in (0, -1, float("nan"), float("inf")):
+        try:
+            ov.text(0, 0, "x", size); check("tamanho invalido", "sem excecao", "ValueError")
+        except ValueError:
+            check(f"tamanho invalido {size}", "ValueError", "ValueError")
+
     hov = u.FindWindowW("peekmem_overlay", None)
     ex = u.GetWindowLongW(hov, -20)
     check("fora da barra (TOOLWINDOW)", bool(ex & 0x80) and not ex & 0x40000, True)
@@ -88,6 +125,36 @@ try:
     ox, oy = origin()
     under = u.GetAncestor(u.WindowFromPoint(wt.POINT(ox + 80, oy + 80)), 2)
     check("clique atravessa", under, u.GetAncestor(tgt, 2))
+
+    pid = wt.DWORD()
+    u.GetWindowThreadProcessId(tgt, ctypes.byref(pid))
+    ov2 = pk.Overlay(pid.value, foreground_only=False); ov2.begin()
+    check("alvo por PID", ov2.size, ov.size)
+    del ov2
+    try:
+        pk.Overlay(999999); check("PID sem janela", "sem excecao", "RuntimeError")
+    except RuntimeError as e:
+        check("PID sem janela", "RuntimeError", "RuntimeError"); print("        ->", e)
+
+    # so em primeiro plano: alterna o foco entre o alvo e outra janela nossa
+    mine = tk.Tk(); mine.title("peekmem outra janela"); mine.geometry("200x100+900+200")
+    mine.update(); time.sleep(0.3)
+    other = u.FindWindowW(None, "peekmem outra janela")
+    ovf = pk.Overlay(TITLE)
+    hovf = None
+    for h in all_overlays():
+        if h != hov: hovf = h
+    seen = {}
+    for w in (other, tgt, other, tgt):
+        focus(w); mine.update(); time.sleep(0.4); mine.update()
+        ovf.begin(); ovf.end()
+        fg = u.GetForegroundWindow()
+        seen.setdefault(fg == tgt, []).append(bool(u.IsWindowVisible(hovf)))
+    check("foco: 2 estados obtidos", sorted(seen), [False, True])
+    check("foco: aparece no alvo", all(seen.get(True, [False])), True)
+    check("foco: some fora do alvo", any(seen.get(False, [True])), False)
+    del ovf
+    mine.destroy()
 
     u.SetWindowPos(tgt, None, 300, 260, 0, 0, 0x0001 | 0x0004 | 0x0010)  # so move
     time.sleep(0.3); frames(); time.sleep(0.2)

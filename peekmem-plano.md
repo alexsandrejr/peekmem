@@ -160,16 +160,20 @@ e `aob_scan_module(modulo, padrao) -> int | None`.
 - No Linux a faixa do módulo são os mapeamentos com o mesmo path; o `.bss`
   (anônimo) fica de fora.
 
-### 5.4 Overlay  ← EM ANDAMENTO (branch `overlay`)
-`pk.Overlay(titulo)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
+### 5.4 Overlay — FEITO na branch `overlay` (2026-12-02)
+`pk.Overlay(titulo_ou_pid, foreground_only=True)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
 DirectComposition (`src/overlay.rs`), com o crate `windows` só no Windows. A
 janela fica fora da barra de tarefas e do Alt+Tab, não recebe foco e o clique
 atravessa. No Linux, `Overlay(...)` levanta `NotImplementedError`.
 
-Feito: `begin`, `end`, `size`, `rect`, `line`, `text`. Teste:
-`tests/overlay_test.py` (21 casos, confere pixels na tela; fora da CI).
+API: `begin`, `end`, `size`, `rect`, `line`, `circle`, `text` (com `font`). Se a GPU
+cair, é recriada sozinha; se não voltar em 5 s, vira erro.
 
-Protótipo contra raylib 6.2 via `pyray` (100 retângulos, linhas e textos por
+Testes: `tests/overlay_test.py` (33 casos, confere pixels na tela) e
+`cargo test --no-default-features -- --ignored` (recuperação da GPU, com a queda
+simulada). Os dois precisam de desktop e ficam fora da CI.
+
+Medido no primeiro protótipo, contra raylib 6.2 via `pyray` (100 retângulos, linhas e textos por
 quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
 
 | | peekmem | raylib |
@@ -179,7 +183,7 @@ quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
 | Início | 56–63 ms | 185–215 ms |
 | Tamanho instalado | 0,29 MB | 5,7 MB |
 
-Falta: círculos, imagens, escolha de fonte, recuperar de perda da GPU.
+Falta: imagens, título parcial.
 Limite: não aparece sobre tela cheia exclusiva.
 
 ---
