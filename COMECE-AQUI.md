@@ -7,11 +7,12 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
-### Em andamento: 0.7.0 (memória e novas funções de `Input`)
+### Publicado: 0.7.0 (memória e novas funções de `Input`)
 
-**Na branch `0.7.0`**, que parte da `main` (`44bfaec`). API no `cheatsheet.txt`, decisões na
-seção 5.6 do plano. Testado nesta máquina: memória 127/127, entrada 134/134 (3 vezes),
-overlay 47/47, Rust 9. Falta, com o ok do usuário: versão 0.7.0 nos três arquivos, `main` e tag.
+Na `main` (`3b6a4d8`) e no PyPI desde 02/12/2026. API no `cheatsheet.txt`, decisões na seção
+5.6 do plano. CI toda verde; wheel do PyPI em venv limpo nesta máquina: memória 127/127,
+entrada 134/134, overlay 47/47. Não testado: jogo real e `world_to_screen` com a matriz de
+um jogo.
 
 Ideias que ficaram para depois: clicar em controle pelo texto, coordenadas em porcentagem,
 colar pela área de transferência, gravar e repetir ações.
@@ -59,7 +60,7 @@ funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
 
-**Publicado:** 0.6.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.7.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml`, a cada push: testes Rust, wheel de Windows, memória em
@@ -81,6 +82,9 @@ nada. O `input_test.py` roda no mesmo job do overlay.
 `_all` de módulo e de regiões, `list_processes`, `list_modules` e `text_size`.
 
 **0.6.0:** `pk.Input`, `key_pressed`, `mouse_pos`, `list_windows` e `cheatsheet.txt`.
+
+**0.7.0:** 32 bits, arrays e batch tipado, UTF-16, `protect`/`alloc`/`free`, `world_to_screen`,
+`hold`, `drag_path`, `sequence`, `repeat`, `wait_key`.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
