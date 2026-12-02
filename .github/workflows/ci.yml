@@ -73,12 +73,10 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
 
-  # Precisa de desktop. Ainda nao se sabe se a maquina do GitHub basta, entao uma
-  # falha aqui aparece mas nao barra a CI nem a release.
+  # Precisa de desktop; a maquina do GitHub tem.
   overlay:
     needs: wheel
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

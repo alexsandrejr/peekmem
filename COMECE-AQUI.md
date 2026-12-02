@@ -13,7 +13,7 @@ funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
 FFI compilou sem alteração; 5/5 testes Rust também passam.
 
-**Publicado:** 0.3.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.5.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml` compila a wheel de Windows e roda os
@@ -32,7 +32,7 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 **Só Windows (02/12/2026):** o suporte a Linux foi removido na 0.5.0 (a
 0.4.0 foi pulada). A 0.3.0 é a última com Linux.
 
-**0.5.0 (branch `v0.5`, ainda não lançada):** `write_batch`, `write_string`, scans
+**0.5.0:** `write_batch`, `write_string`, scans
 `_all` de módulo e de regiões, `list_processes`, `list_modules` e `text_size`.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
@@ -84,7 +84,7 @@ Resultado esperado: `RESULTADO: 68 passaram, 0 falharam`.
 
 ## Próximos passos
 
-Roadmap concluído na 0.3.0. Sem teste ainda: overlay em jogo real, vários
+Roadmap concluído. Sem teste ainda: overlay em jogo real, vários
 monitores, DPI misto e queda real da GPU.
 
 ---

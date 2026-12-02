@@ -175,7 +175,7 @@ cair, é recriada sozinha; se não voltar em 5 s, vira erro.
 
 Testes: `tests/overlay_test.py` (47 casos, confere pixels na tela) e
 `cargo test --no-default-features -- --ignored` (recuperação da GPU, com a queda
-simulada). Os dois precisam de desktop; na CI o `overlay_test.py` roda sem barrar.
+simulada). Os dois precisam de desktop; o `overlay_test.py` roda na CI.
 
 Medido no primeiro protótipo, contra raylib 6.2 via `pyray` (100 retângulos, linhas e textos por
 quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
