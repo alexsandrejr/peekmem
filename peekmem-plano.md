@@ -17,8 +17,7 @@
 
 **Portar** (onde está o valor): o módulo de memória.
 
-**Não portar:** a parte de desenho/overlay. O Raylib já tem binding bom em Rust
-(`raylib-rs`), então reaproveitar em vez de reescrever.
+**Não portar:** o desenho com Raylib. O overlay é próprio, com Direct2D (seção 5.4).
 
 ---
 
@@ -161,8 +160,27 @@ e `aob_scan_module(modulo, padrao) -> int | None`.
 - No Linux a faixa do módulo são os mapeamentos com o mesmo path; o `.bss`
   (anônimo) fica de fora.
 
-### 5.4 Integração opcional com `raylib-rs` (overlay)  ← PRÓXIMO PASSO
-Só depois que o módulo de memória estiver sólido.
+### 5.4 Overlay  ← EM ANDAMENTO (branch `overlay`)
+`pk.Overlay(titulo)`, só Windows, na mesma biblioteca. **Sem raylib**: Direct2D +
+DirectComposition (`src/overlay.rs`), com o crate `windows` só no Windows. A
+janela fica fora da barra de tarefas e do Alt+Tab, não recebe foco e o clique
+atravessa. No Linux, `Overlay(...)` levanta `NotImplementedError`.
+
+Feito: `begin`, `end`, `size`, `rect`, `line`, `text`. Teste:
+`tests/overlay_test.py` (21 casos, confere pixels na tela; fora da CI).
+
+Protótipo contra raylib 6.2 via `pyray` (100 retângulos, linhas e textos por
+quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
+
+| | peekmem | raylib |
+|---|---|---|
+| CPU por quadro | 1,9–2,6 ms | 7,0–7,8 ms |
+| Memória privada | 20 MB | 74 MB |
+| Início | 56–63 ms | 185–215 ms |
+| Tamanho instalado | 0,29 MB | 5,7 MB |
+
+Falta: círculos, imagens, escolha de fonte, recuperar de perda da GPU.
+Limite: não aparece sobre tela cheia exclusiva.
 
 ---
 

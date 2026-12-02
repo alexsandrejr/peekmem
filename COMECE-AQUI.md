@@ -14,7 +14,7 @@ performance no Linux (os de batch, no Windows, estão na seção 5.2): leitura a
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0. O
 FFI compilou sem alteração; 5/5 testes Rust também passam.
 
-**Publicado:** 0.1.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.1.1 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml` compila as wheels de Linux e Windows e roda os
@@ -24,7 +24,7 @@ testes em Python 3.8, 3.12, 3.13 e 3.14 a cada push. Não publica nada.
 
 **Enumeração de regiões: feita** (`regions`, `aob_scan_module`).
 
-**O que falta agora:** overlay com `raylib-rs` (seção 5.4 do plano).
+**O que falta agora:** terminar o overlay Direct2D (branch `overlay`, seção 5.4 do plano).
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
 inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
@@ -80,7 +80,7 @@ Resultado esperado: `RESULTADO: 46 passaram, 0 falharam`.
 
 Prioridade clara, pelo que o benchmark mostrou:
 
-1. **Overlay com `raylib-rs`**. Seção 5.4.
+1. **Overlay Direct2D**. Seção 5.4.
 
 ---
 

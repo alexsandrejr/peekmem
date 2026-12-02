@@ -2,7 +2,7 @@
 
 Leitura e escrita de memória de processo externo para Python, escrita em Rust.
 Port parcial e modernizado do [pyMeow](https://github.com/qb-0/pyMeow) (Nim),
-focado no módulo de memória — a parte de overlay fica com `raylib-rs`.
+focado no módulo de memória, com um overlay próprio em Direct2D (só Windows).
 
 > Uso previsto: engenharia reversa, debugging, trainers de single-player e
 > estudo de sistemas. Em jogos multiplayer online isso viola ToS e dá ban.
@@ -112,4 +112,4 @@ Pendências no roadmap (`peekmem-plano.md`):
 - [x] compilar e rodar os testes no Windows
 - [x] batch de leitura (multi-iovec no Linux, agrupar contíguos no Windows)
 - [x] enumeração de regiões para scan em módulo inteiro
-- [ ] integração opcional com `raylib-rs` para overlay
+- [ ] overlay em Direct2D (em andamento)
