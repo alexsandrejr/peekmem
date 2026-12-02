@@ -28,6 +28,17 @@ hits = proc.aob_scan_regions_all("88 77 66 55", "rw-")            # todos os mat
 proc.write_batch([(base + 0x10, b"\x01\x02"), (base + 0x40, b"\xff")])
 proc.write_string(base + 0x80, "novo nome")
 
+proc.read_array_i32(base + 0x100, 50)      # 50 numeros seguidos, 1 syscall
+proc.read_wstring(base + 0x200)            # texto UTF-16
+proc.read_ptr_chain32(base, [0x18, 0x8])   # alvo de 32 bits (proc.is_64bit)
+
+old = proc.protect(base, 16, "rwx")        # muda a protecao e devolve a anterior
+mem = proc.alloc(4096); proc.free(mem)
+
+# posicao 3D -> pixel do overlay (None = atras da camera)
+pk.world_to_screen(proc.read_mat4(base + 0x300), pos, *ov.size)
+
+proc.is_alive, proc.path
 pk.list_processes()    # [(pid, nome), ...]
 proc.list_modules()    # [(nome, base, tamanho), ...]
 ```
@@ -94,6 +105,14 @@ inp.move_rel(50, 0)                      # mouse real, relativo (camera)
 with pk.Input("Nome da janela") as inp:  # no fim solta o que ficou apertado
     inp.key_down("shift"); inp.click(10, 10)
 
+with inp.hold("shift"):                  # segura durante o bloco
+    inp.click(10, 10)
+inp.press("ctrl+a", gap=0.03)            # pausa entre as teclas do combo
+inp.drag_path([(0, 0), (50, 80), (200, 90)])
+inp.sequence(["f1", 0.5, "ctrl+a", ("click", 10, 20)])
+inp.repeat("f1", interval=0.2, stop="f8")
+
+pk.wait_key("f8")                        # espera a tecla real
 pk.key_pressed("f2")                     # le o teclado real
 pk.list_windows()                        # (hwnd, pid, classe, titulo)
 pk.list_windows(inp.hwnd)                # controles dentro da janela
@@ -191,7 +210,7 @@ API usada: `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`,
 
 ## Status
 
-**68/68 testes funcionais passando** contra um processo vivo (`tests/`), com Python
+**127/127 testes funcionais passando** contra um processo vivo (`tests/`); a CI roda em Python
 3.8, 3.12, 3.13 e 3.14.
 
 Pendências no roadmap (`peekmem-plano.md`):

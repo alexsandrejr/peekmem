@@ -159,6 +159,67 @@ try:
     check("write: caracteres", [r[2] for r in rows], [str(v) for v in (65, 0xE9, 0x20AC, 0xD83D, 0xDE00)])
     check("write: enter", [r[2] for r in got(lambda: inp.write("a\r\nb\tc"))], ["97", "13", "98", "9", "99"])
 
+    t = time.perf_counter(); rows = got(lambda: inp.press("ctrl+shift+f5", hold=0, gap=0.1)); t = time.perf_counter() - t
+    check("gap: mesma ordem", keys(rows), [(KD, 17), (KD, 16), (KD, 116), (KU, 116), (KU, 16), (KU, 17)])
+    check("gap: 4 pausas", 0.39 < t < 0.8, True)
+
+    print("— segurar —")
+    def holding():
+        with inp.hold("ctrl+shift") as same:
+            same.press("f5")
+    check("hold", keys(got(holding)), [(KD, 17), (KD, 16), (KD, 116), (KU, 116), (KU, 16), (KU, 17)])
+    def hold_click():
+        with inp.hold("shift"): inp.click(100, 50)
+    check("hold + clique: MK_SHIFT", [int(r[2]) for r in got(hold_click) if r[1] == "0x201"], [5])
+    def hold_error():
+        try:
+            with inp.hold("shift"): raise KeyError("x")
+        except KeyError: pass
+    check("hold: solta no erro", keys(got(hold_error)), [(KD, 16), (KU, 16)])
+    h = inp.hold("f5")
+    def nested():
+        with h:
+            with h: pass
+            inp.press("f6")
+    check("hold aninhado", keys(got(nested)), [(KD, 116), (KD, 117), (KU, 117), (KU, 116)])
+    def hold_kept():
+        inp.key_down("shift")
+        with inp.hold("shift"): pass
+        inp.press("f5"); inp.key_up("shift")
+    check("hold: nao solta o que ja estava", keys(got(hold_kept)), [(KD, 16), (KD, 116), (KU, 116), (KU, 16)])
+    def hold_released():
+        with inp.hold("f5"): inp.release_all()
+    check("hold + release_all", keys(got(hold_released)), [(KD, 116), (KU, 116)])
+
+    print("— sequencia e repeticao —")
+    t = time.perf_counter()
+    rows = got(lambda: inp.sequence(["f5", 0.2, ("click", 100, 50), ("write", "x"), ("press", 0x75, 0)]), "0x200")
+    t = time.perf_counter() - t
+    check("sequence", [(int(r[1], 16), int(r[2])) for r in rows],
+          [(KD, 116), (KU, 116), (LD, 1), (LU, 0), (CH, 120), (KD, 117), (KU, 117)])
+    check("sequence: pausa", t > 0.2, True)
+    check("sequence: method", keys(got(lambda: inp.sequence(["f5"], method="message"))), [(KD, 116), (KU, 116)])
+    check("sequence vazia", got(lambda: inp.sequence([])), [])
+    def broken():
+        inp.key_down("f7")
+        try: inp.sequence([("key_down", "shift"), ("mouse_down", 100, 50), ("click", 1)])
+        except ValueError: pass
+    rows = got(broken, "0x200")
+    check("sequence: erro solta o que e dela", [(int(r[1], 16), int(r[2])) for r in rows],
+          [(KD, 0x76), (KD, 16), (LD, 5), (LU, 4), (KU, 16)])
+    got(lambda: inp.key_up("f7"))
+    def typo():
+        try: inp.sequence(["f5", "nada"])
+        except ValueError: pass
+    check("sequence: confere antes de comecar", got(typo), [])
+    n = []
+    rows = got(lambda: n.append(inp.repeat("f5", times=3, interval=0.01)))
+    check("repeat", (n, keys(rows)), ([3], [(KD, 116), (KU, 116)] * 3))
+    rows = got(lambda: inp.repeat(["f5", ("press", "f6")], times=2, interval=0))
+    check("repeat: lista", [v for m, v in keys(rows) if m == KD], [116, 117] * 2)
+    check("repeat 0 vezes", (inp.repeat("f5", times=0), got(lambda: None)), (0, []))
+    check("wait_key: tempo", pk.wait_key("f24", timeout=0.1), False)
+
     print("— teclado: message / attach —")
     check("message", keys(got(lambda: inp.press("f5", method="message"))), [(KD, 116), (KU, 116)])
     check("message: write", keys(got(lambda: inp.write("x", method="message"))), [(CH, 120)])
@@ -203,6 +264,12 @@ try:
     rows = got(lambda: inp.drag(100, 50, 300, 150, duration=0.1))
     check("arrasto: pontas", (int(rows[1][1], 16), xy(rows[1][3]), int(rows[-1][1], 16), xy(rows[-1][3])), (LD, (100, 50), LU, (300, 150)))
     check("arrasto: caminho com o botao", (len(rows) > 8, {r[2] for r in rows[2:-1]}, {r[0] for r in rows}), (True, {"1"}, {"main"}))
+    path = [(20, 20), (120, 20), (120, 90), (30, 60)]
+    rows = got(lambda: inp.drag_path(path, duration=0.3))
+    seen = [xy(r[3]) for r in rows]
+    check("drag_path: passa pelos pontos", [p for p in seen if p in path][2:-1], path[1:])
+    check("drag_path: um apertar e um soltar", [int(r[1], 16) for r in rows if r[1] != "0x200"], [LD, LU])
+    check("drag_path: com o botao", {r[2] for r in rows[2:-1]}, {"1"})
     rows = got(lambda: inp.scroll(-2, 100, 50), "0x200")
     p = wt.POINT(100, 50); u.ClientToScreen(main, ctypes.byref(p))
     check("roda", (int(rows[0][1], 16), ctypes.c_short(int(rows[0][2]) >> 16).value, xy(rows[0][3])), (0x20A, -240, (p.x, p.y)))
@@ -290,9 +357,37 @@ try:
         check("send: duplo clique", [int(r[1], 16) for r in got(lambda: real.click(100, 50, count=2)) if r[1] in ("0x201", "0x203")], [LD, LDBL])
         a = pk.mouse_pos(); real.move_rel(5, 0); b = pk.mouse_pos()
         check("move_rel", b[0] > a[0] and b[1] == a[1], True)
+        real.move_to(50, 50)
+        a = pk.mouse_pos(); t = time.perf_counter()
+        real.move_rel(60, 0, duration=0.2); t = time.perf_counter() - t; b = pk.mouse_pos()
+        check("move_rel com duracao", (b[0] > a[0] and b[1] == a[1], 0.19 < t < 0.7), (True, True))
+        def tap(): real.press("f8", hold=0.05)
+        timer = threading.Timer(0.3, tap); timer.start()
+        check("wait_key", pk.wait_key("f8", timeout=3), True)
+        timer.join()
+        real.key_down("f8"); time.sleep(0.05)
+        check("wait_key: ja apertada nao conta", pk.wait_key("f8", timeout=0.2), False)
+        real.key_up("f8")
+        timer = threading.Timer(0.3, tap); timer.start(); t = time.perf_counter()
+        count = inp.repeat("f5", interval=0.05, stop="f8"); t = time.perf_counter() - t
+        timer.join(); got(lambda: None)
+        check("repeat ate a tecla", (count >= 1, t < 1.5), (True, True))
+        def real_hold():
+            with real.hold("shift"): real.click(100, 50)
+        time.sleep(u.GetDoubleClickTime() / 1000 + 0.1)
+        check("send: hold + clique", [int(r[2]) for r in got(real_hold) if r[1] == "0x201"], [5])
+        check("send: hold solta", pk.key_pressed("shift"), False)
         raises("clique real fora do alvo", RuntimeError, lambda: real.click(-150, 50), "under the cursor")
 
     print("— erros —")
+    raises("drag_path curto", ValueError, lambda: inp.drag_path([(1, 1)]), "2 points")
+    raises("repeat sem fim", ValueError, lambda: inp.repeat("a"), "times")
+    raises("passo desconhecido", ValueError, lambda: inp.sequence([("release_all",)]), "unknown step")
+    raises("passo vazio", ValueError, lambda: inp.sequence([()]), "unknown step")
+    raises("passo invalido", ValueError, lambda: inp.sequence([None]), "invalid step")
+    raises("pausa negativa", ValueError, lambda: inp.sequence([-1]), "pause")
+    raises("gap negativo", ValueError, lambda: inp.press("a", gap=-1), "gap")
+    raises("wait_key desconhecida", ValueError, lambda: pk.wait_key("nada"), "unknown key")
     raises("tecla desconhecida", ValueError, lambda: inp.press("nada"), "unknown key")
     raises("combo invalido", ValueError, lambda: inp.press("ctrl+nada"))
     raises("metodo desconhecido", ValueError, lambda: inp.press("a", method="x"), "unknown method")

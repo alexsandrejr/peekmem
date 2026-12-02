@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use windows::core::Error as WinError;
 use windows::Win32::Foundation::*;
@@ -63,6 +64,48 @@ fn wait(d: Duration) -> PyResult<()> {
         }
         std::thread::sleep(left.min(Duration::from_millis(50)));
         Python::attach(|py| py.check_signals())?;
+    }
+}
+
+/// Espera o usuario apertar uma tecla real. So conta um apertar novo: a que ja estava
+/// apertada precisa soltar antes.
+struct Watch {
+    vks: Vec<u16>,
+    armed: bool,
+}
+
+impl Watch {
+    fn new(spec: &KeySpec) -> PyResult<Self> {
+        Ok(Self { vks: real_vks(spec)?, armed: false })
+    }
+
+    fn poll(&mut self) -> bool {
+        let states: Vec<i16> =
+            self.vks.iter().map(|&vk| unsafe { GetAsyncKeyState(vk as i32) }).collect();
+        let down = states.iter().all(|&s| s < 0);
+        if !self.armed {
+            self.armed = !down;
+            return false;
+        }
+        // o bit baixo pega um toque rapido entre duas consultas
+        down || (states.len() == 1 && states[0] & 1 != 0)
+    }
+}
+
+const POLL: Duration = Duration::from_millis(10);
+
+/// Espera `d` (None = sem fim) ou ate a tecla: true se foi a tecla. Sem o GIL.
+fn wait_watch(watch: &mut Watch, d: Option<Duration>) -> PyResult<bool> {
+    let end = d.map(|d| Instant::now() + d);
+    loop {
+        if watch.poll() {
+            return Ok(true);
+        }
+        let left = end.map_or(POLL, |e| e.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            return Ok(false);
+        }
+        wait(left.min(POLL))?;
     }
 }
 
@@ -146,7 +189,7 @@ const NAMES: &[(&str, u16, bool)] = &[
     ("browser_back", 0xA6, true), ("browser_forward", 0xA7, true),
 ];
 
-/// So para leitura (`key_pressed`): os botoes tambem tem codigo virtual.
+/// So para leitura (`key_pressed`, `wait_key`): os botoes tambem tem codigo virtual.
 const MOUSE_NAMES: &[(&str, u16)] = &[
     ("mouse_left", 1),
     ("mouse_right", 2),
@@ -483,6 +526,11 @@ impl State {
     }
 }
 
+struct Held {
+    keys: Vec<(Key, Method)>,
+    buttons: Vec<(Button, Method)>,
+}
+
 struct Shared {
     /// 0 = sem alvo.
     hwnd: isize,
@@ -666,7 +714,7 @@ impl Shared {
     }
 
     /// Aperta em ordem, espera, solta na ordem contraria (mesmo se algo falhar).
-    fn press(&self, keys: &[Key], m: Method, hold: Duration) -> PyResult<()> {
+    fn press(&self, keys: &[Key], m: Method, hold: Duration, gap: Duration) -> PyResult<()> {
         let mut st = self.state.lock().unwrap();
         // o que ja estava segurado continua segurado depois
         let held: Vec<Key> = st.keys.iter().filter(|h| h.method == m).map(|h| h.key).collect();
@@ -676,7 +724,10 @@ impl Shared {
             if held.contains(&k) && keys.len() > 1 && is_modifier(k) {
                 continue;
             }
-            res = self.key_down(&mut st, k, m);
+            if !down.is_empty() {
+                res = wait(gap);
+            }
+            res = res.and_then(|()| self.key_down(&mut st, k, m));
             if res.is_err() {
                 break;
             }
@@ -692,11 +743,36 @@ impl Shared {
                 res = wait(hold);
             }
         }
-        for &k in down.iter().rev() {
+        for (i, &k) in down.iter().rev().enumerate() {
+            if i > 0 && res.is_ok() {
+                res = wait(gap);
+            }
             let up = self.key_up(&mut st, k, m);
             res = res.and(up);
         }
         res
+    }
+
+    /// O que esta apertado agora.
+    fn held(&self) -> Held {
+        let st = self.state.lock().unwrap();
+        Held {
+            keys: st.keys.iter().map(|h| (h.key, h.method)).collect(),
+            buttons: st.buttons.iter().map(|b| (b.button, b.method)).collect(),
+        }
+    }
+
+    /// Solta o que nao estava apertado em `before`.
+    fn release_since(&self, before: &Held) {
+        let mut st = self.state.lock().unwrap();
+        let keys: Vec<_> = st.keys.iter().map(|h| (h.key, h.method)).collect();
+        let buttons: Vec<_> = st.buttons.iter().map(|b| (b.button, b.method)).collect();
+        for &(b, m) in buttons.iter().rev().filter(|b| !before.buttons.contains(b)) {
+            let _ = self.button_up(&mut st, b, m);
+        }
+        for &(k, m) in keys.iter().rev().filter(|k| !before.keys.contains(k)) {
+            let _ = self.key_up(&mut st, k, m);
+        }
     }
 
     /// Um caractere pronto, sem passar pelo layout.
@@ -874,19 +950,26 @@ impl Shared {
 
     fn drag(
         &self,
-        from: (i32, i32),
-        to: (i32, i32),
+        points: &[(i32, i32)],
         b: Button,
         m: Method,
         time: Duration,
         hold: Duration,
     ) -> PyResult<()> {
+        // o tempo se divide pelo comprimento de cada trecho
+        let dist = |p: &[(i32, i32)]| {
+            ((p[1].0 - p[0].0) as f64).hypot((p[1].1 - p[0].1) as f64)
+        };
+        let total: f64 = points.windows(2).map(dist).sum();
         let mut st = self.state.lock().unwrap();
-        self.move_to(&mut st, from, m)?;
+        self.move_to(&mut st, points[0], m)?;
         self.button_down(&mut st, b, m, false)?;
-        let moved = wait(hold)
-            .and_then(|()| self.glide(&mut st, to, m, time))
-            .and_then(|()| wait(hold));
+        let mut moved = wait(hold);
+        for part in points.windows(2) {
+            let share = if total > 0.0 { dist(part) / total } else { 1.0 };
+            moved = moved.and_then(|()| self.glide(&mut st, part[1], m, time.mul_f64(share)));
+        }
+        let moved = moved.and_then(|()| wait(hold));
         let up = self.button_up(&mut st, b, m);
         moved.and(up)
     }
@@ -1041,6 +1124,129 @@ impl Input {
     fn keys(&self, spec: &KeySpec) -> PyResult<Vec<Key>> {
         resolve(spec, self.shared.layout())
     }
+
+    /// Confere todos os passos antes de rodar o primeiro.
+    fn parse_steps<'py>(
+        slf: &Bound<'py, Self>,
+        steps: &[Bound<'py, PyAny>],
+        method: Option<&str>,
+    ) -> PyResult<Vec<Step<'py>>> {
+        let this = slf.get();
+        this.method(method)?;
+        let kwargs = |name: &str| {
+            let d = PyDict::new(slf.py());
+            match method {
+                Some(m) if name != "move_rel" => d.set_item("method", m).map(|()| d),
+                _ => Ok(d),
+            }
+        };
+        let mut out = Vec::new();
+        for step in steps {
+            if let Ok(key) = step.extract::<String>() {
+                this.keys(&KeySpec::Name(key))?;
+                let args = PyTuple::new(slf.py(), [step])?;
+                out.push(Step::Call("press".into(), args, kwargs("press")?));
+            } else if let Ok(call) = step.cast::<PyTuple>() {
+                let name = call.get_item(0).and_then(|n| n.extract::<String>()).unwrap_or_default();
+                if !STEP_CALLS.contains(&name.as_str()) {
+                    return Err(bad(format!("unknown step {step}: use {}", STEP_CALLS.join(", "))));
+                }
+                let args = call.get_slice(1, call.len());
+                let kwargs = kwargs(&name)?;
+                out.push(Step::Call(name, args, kwargs));
+            } else if let Ok(secs) = step.extract::<f64>() {
+                out.push(Step::Pause(duration("pause", secs)?));
+            } else {
+                return Err(bad(format!(
+                    "invalid step {step}: use a key, a pause in seconds or (\"click\", x, y)"
+                )));
+            }
+        }
+        Ok(out)
+    }
+
+    fn run_steps(slf: &Bound<'_, Self>, steps: &[Step<'_>]) -> PyResult<()> {
+        let (py, sh) = (slf.py(), &slf.get().shared);
+        let before = py.detach(|| sh.held());
+        for step in steps {
+            let res = match step {
+                Step::Pause(d) => py.detach(|| wait(*d)),
+                Step::Call(name, args, kwargs) => {
+                    slf.call_method(name.as_str(), args, Some(kwargs)).map(|_| ())
+                }
+            };
+            if res.is_err() {
+                py.detach(|| sh.release_since(&before));
+                return res;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Metodos que podem ser passo de `sequence` e `repeat`.
+const STEP_CALLS: &[&str] = &[
+    "press", "key_down", "key_up", "write", "click", "mouse_down", "mouse_up", "move_to",
+    "move_rel", "drag", "drag_path", "scroll",
+];
+
+enum Step<'py> {
+    Pause(Duration),
+    Call(String, Bound<'py, PyTuple>, Bound<'py, PyDict>),
+}
+
+/// O que `Input.hold` devolve, para usar com `with`.
+#[pyclass(module = "peekmem", frozen)]
+pub struct Hold {
+    input: Py<Input>,
+    keys: Vec<Key>,
+    method: Method,
+    /// O que cada `with` aberto apertou (pode ser usado um dentro do outro).
+    pressed: Mutex<Vec<Vec<Key>>>,
+}
+
+#[pymethods]
+impl Hold {
+    fn __enter__(&self, py: Python<'_>) -> PyResult<Py<Input>> {
+        let sh = &self.input.get().shared;
+        py.detach(|| {
+            let mut st = sh.state.lock().unwrap();
+            let mut mine = Vec::new();
+            for &k in &self.keys {
+                // o que ja estava apertado nao e nosso: continua apertado no fim
+                if st.keys.iter().any(|h| h.key == k && h.method == self.method) {
+                    continue;
+                }
+                if let Err(e) = sh.key_down(&mut st, k, self.method) {
+                    for &k in mine.iter().rev() {
+                        let _ = sh.key_up(&mut st, k, self.method);
+                    }
+                    return Err(e);
+                }
+                mine.push(k);
+            }
+            self.pressed.lock().unwrap().push(mine);
+            Ok(())
+        })?;
+        Ok(self.input.clone_ref(py))
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let sh = &self.input.get().shared;
+        py.detach(|| {
+            let mut st = sh.state.lock().unwrap();
+            let mine = self.pressed.lock().unwrap().pop().unwrap_or_default();
+            let mut res = Ok(());
+            for &k in mine.iter().rev() {
+                // release_all no meio do bloco ja pode ter soltado
+                if st.keys.iter().any(|h| h.key == k && h.method == self.method) {
+                    res = res.and(sh.key_up(&mut st, k, self.method));
+                }
+            }
+            res
+        })
+    }
 }
 
 #[pymethods]
@@ -1142,11 +1348,89 @@ impl Input {
     // ---------------------------------------------------------------- teclado
 
     /// Aperta e solta uma tecla ou combo: "a", "f1", "ctrl+shift+a", 0x41.
-    #[pyo3(signature = (key, hold = 0.06, method = None))]
-    fn press(&self, py: Python<'_>, key: KeySpec, hold: f64, method: Option<&str>) -> PyResult<()> {
+    /// `gap`: pausa entre as teclas do combo, ao apertar e ao soltar.
+    #[pyo3(signature = (key, hold = 0.06, method = None, gap = 0.0))]
+    fn press(
+        &self,
+        py: Python<'_>,
+        key: KeySpec,
+        hold: f64,
+        method: Option<&str>,
+        gap: f64,
+    ) -> PyResult<()> {
         let (m, hold) = (self.method(method)?, duration("hold", hold)?);
+        let gap = duration("gap", gap)?;
         let keys = self.keys(&key)?;
-        py.detach(|| self.shared.press(&keys, m, hold))
+        py.detach(|| self.shared.press(&keys, m, hold, gap))
+    }
+
+    /// `with inp.hold("shift"):` segura durante o bloco e solta no fim.
+    #[pyo3(signature = (key, method = None))]
+    fn hold(slf: &Bound<'_, Self>, key: KeySpec, method: Option<&str>) -> PyResult<Hold> {
+        let this = slf.get();
+        Ok(Hold {
+            input: slf.clone().unbind(),
+            keys: this.keys(&key)?,
+            method: this.method(method)?,
+            pressed: Mutex::default(),
+        })
+    }
+
+    /// Passos em ordem: "ctrl+a" (tecla ou combo), 0.5 (pausa em segundos) ou
+    /// ("click", 10, 20) (chama um metodo deste Input). Se um passo falhar, solta o
+    /// que a sequencia deixou apertado.
+    #[pyo3(signature = (steps, method = None))]
+    fn sequence(
+        slf: &Bound<'_, Self>,
+        steps: Vec<Bound<'_, PyAny>>,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        let steps = Self::parse_steps(slf, &steps, method)?;
+        Self::run_steps(slf, &steps)
+    }
+
+    /// Repete um passo (ou uma lista deles) `times` vezes, ou ate a tecla real `stop`.
+    /// Devolve quantas vezes rodou.
+    #[pyo3(signature = (step, times = None, interval = 0.1, stop = None, method = None))]
+    fn repeat(
+        slf: &Bound<'_, Self>,
+        step: &Bound<'_, PyAny>,
+        times: Option<u64>,
+        interval: f64,
+        stop: Option<KeySpec>,
+        method: Option<&str>,
+    ) -> PyResult<u64> {
+        if times.is_none() && stop.is_none() {
+            return Err(bad("give times, stop or both"));
+        }
+        let interval = duration("interval", interval)?;
+        let steps = match step.cast::<PyList>() {
+            Ok(list) => list.iter().collect(),
+            Err(_) => vec![step.clone()],
+        };
+        let steps = Self::parse_steps(slf, &steps, method)?;
+        let mut watch = stop.as_ref().map(Watch::new).transpose()?;
+        if let Some(w) = &mut watch {
+            w.poll();
+        }
+        let py = slf.py();
+        let mut done = 0;
+        while times.is_none_or(|t| done < t) {
+            if done > 0 || watch.is_some() {
+                let time = if done > 0 { interval } else { Duration::ZERO };
+                let stopped = py.detach(|| match &mut watch {
+                    Some(w) => wait_watch(w, Some(time)),
+                    None => wait(time).map(|()| false),
+                })?;
+                if stopped {
+                    break;
+                }
+            }
+            py.check_signals()?;
+            Self::run_steps(slf, &steps)?;
+            done += 1;
+        }
+        Ok(done)
     }
 
     #[pyo3(signature = (key, method = None))]
@@ -1245,7 +1529,7 @@ impl Input {
                     wait(interval)?;
                 }
                 match item {
-                    Item::Keys(keys) => sh.press(keys, m, Duration::ZERO)?,
+                    Item::Keys(keys) => sh.press(keys, m, Duration::ZERO, Duration::ZERO)?,
                     Item::Units(units) => {
                         for &u in units {
                             sh.unicode(u, m)?;
@@ -1279,11 +1563,27 @@ impl Input {
     }
 
     /// Move o mouse real em relacao a onde esta (camera de jogo em 1a pessoa).
-    fn move_rel(&self, py: Python<'_>, dx: i32, dy: i32) -> PyResult<()> {
+    /// Com `duration`, vai aos poucos.
+    #[pyo3(signature = (dx, dy, duration = 0.0))]
+    fn move_rel(&self, py: Python<'_>, dx: i32, dy: i32, duration: f64) -> PyResult<()> {
+        let time = self::duration("duration", duration)?;
         py.detach(|| {
             let _st = self.shared.state.lock().unwrap();
-            self.shared.check_foreground()?;
-            send_mouse(dx, dy, 0, MOUSEEVENTF_MOVE)
+            let n = (time.as_millis() / MOVE_STEP.as_millis()).clamp(1, 1_000_000) as i64;
+            let mut sent = (0, 0);
+            for i in 1..=n {
+                if !time.is_zero() {
+                    wait(time / n as u32)?;
+                }
+                self.shared.check_foreground()?;
+                // pelo total ja andado: os arredondamentos nao se acumulam
+                let at = ((dx as i64 * i / n) as i32, (dy as i64 * i / n) as i32);
+                if at != sent || n == 1 {
+                    send_mouse(at.0 - sent.0, at.1 - sent.1, 0, MOUSEEVENTF_MOVE)?;
+                }
+                sent = at;
+            }
+            Ok(())
         })
     }
 
@@ -1362,8 +1662,31 @@ impl Input {
     ) -> PyResult<()> {
         let (m, b) = (self.method(method)?, Button::parse(button)?);
         let (time, hold) = (self::duration("duration", duration)?, self::duration("hold", hold)?);
-        let (from, to) = ((coord(x1)?, coord(y1)?), (coord(x2)?, coord(y2)?));
-        py.detach(|| self.shared.drag(from, to, b, m, time, hold))
+        let points = [(coord(x1)?, coord(y1)?), (coord(x2)?, coord(y2)?)];
+        py.detach(|| self.shared.drag(&points, b, m, time, hold))
+    }
+
+    /// Arrasta passando por todos os pontos, sem soltar no meio.
+    #[pyo3(signature = (points, button = "left", duration = 0.2, hold = 0.06, method = None))]
+    fn drag_path(
+        &self,
+        py: Python<'_>,
+        points: Vec<(f64, f64)>,
+        button: &str,
+        duration: f64,
+        hold: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        let (m, b) = (self.method(method)?, Button::parse(button)?);
+        let (time, hold) = (self::duration("duration", duration)?, self::duration("hold", hold)?);
+        if points.len() < 2 {
+            return Err(bad("drag_path needs at least 2 points"));
+        }
+        let points = points
+            .into_iter()
+            .map(|(x, y)| Ok((coord(x)?, coord(y)?)))
+            .collect::<PyResult<Vec<_>>>()?;
+        py.detach(|| self.shared.drag(&points, b, m, time, hold))
     }
 
     /// Roda do mouse: positivo sobe (ou vai para a direita, com `horizontal`).
@@ -1395,7 +1718,7 @@ impl Input {
     }
 
     #[pyo3(signature = (*_args))]
-    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<()> {
+    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
         self.release_all(py)
     }
 }
@@ -1403,14 +1726,27 @@ impl Input {
 /// A tecla (ou o combo, ou "mouse_left" etc.) esta apertada agora?
 #[pyfunction]
 fn key_pressed(key: KeySpec) -> PyResult<bool> {
-    let down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) } < 0;
-    if let KeySpec::Name(n) = &key {
+    Ok(real_vks(&key)?.iter().all(|&vk| unsafe { GetAsyncKeyState(vk as i32) } < 0))
+}
+
+/// Espera a tecla real ser apertada. False se o tempo acabar antes.
+#[pyfunction]
+#[pyo3(signature = (key, timeout = None))]
+fn wait_key(py: Python<'_>, key: KeySpec, timeout: Option<f64>) -> PyResult<bool> {
+    let timeout = timeout.map(|t| duration("timeout", t)).transpose()?;
+    let mut watch = Watch::new(&key)?;
+    py.detach(|| wait_watch(&mut watch, timeout))
+}
+
+/// Codigos virtuais do combo, ou do botao do mouse ("mouse_left").
+fn real_vks(spec: &KeySpec) -> PyResult<Vec<u16>> {
+    if let KeySpec::Name(n) = spec {
         if let Some((_, vk)) = MOUSE_NAMES.iter().find(|(m, _)| m == n) {
-            return Ok(down(*vk));
+            return Ok(vec![*vk]);
         }
     }
     let hkl = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
-    Ok(resolve(&key, hkl)?.iter().all(|k| down(k.vk)))
+    Ok(resolve(spec, hkl)?.iter().map(|k| k.vk).collect())
 }
 
 /// Posicao do cursor na tela, em pixels reais.
@@ -1440,6 +1776,7 @@ fn release_all_inputs(py: Python<'_>) {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Input>()?;
     m.add_function(wrap_pyfunction!(key_pressed, m)?)?;
+    m.add_function(wrap_pyfunction!(wait_key, m)?)?;
     m.add_function(wrap_pyfunction!(mouse_pos, m)?)?;
     m.add_function(wrap_pyfunction!(list_windows, m)?)?;
     m.py()

@@ -21,6 +21,7 @@ sig = (ctypes.c_uint64 * 2)(0x1122334455667788, 0x99AABBCCDDEEFF01)
 # tres copias de outra assinatura, pros scans _all
 many = (ctypes.c_uint64 * 6)(*[0x0F1E2D3C4B5A6978, 0x8796A5B4C3D2E1F0] * 3)
 wbuf = (ctypes.c_uint8 * 64)()
+wide = ctypes.create_unicode_buffer("Olá, 世界")
 
 info = {
     "pid":   os.getpid(),
@@ -34,6 +35,7 @@ info = {
     "sig":   ctypes.addressof(sig),
     "many":  ctypes.addressof(many),
     "wbuf":  ctypes.addressof(wbuf),
+    "wide":  ctypes.addressof(wide),
     "chain": ctypes.addressof(p1),
 }
 with open(sys.argv[1], "w") as fh:

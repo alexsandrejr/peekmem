@@ -8,6 +8,8 @@
 //!   pid_by_name(name)           -> Option<u32>
 //!   modules(pid)                -> Vec<(nome, base, tamanho)>
 //!   regions(&Handle)            -> Vec<(inicio, tamanho, "rwx")>, so as legiveis
+//!   is_alive / is_64bit / path  -> informacoes do processo
+//!   protect / alloc / free      -> protecao e alocacao no processo
 
 use crate::error::{err_at, err_msg, err_os, err_partial};
 use pyo3::PyResult;
@@ -24,12 +26,14 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Memory::{
-    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READ,
-    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY,
+    VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
     PAGE_READWRITE, PAGE_WRITECOPY,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+    GetExitCodeProcess, IsWow64Process, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
     PROCESS_VM_WRITE,
 };
 
@@ -223,6 +227,103 @@ pub fn modules(pid: u32) -> PyResult<Vec<(String, usize, usize)>> {
     Ok(out)
 }
 
+/// Protecao do Windows -> "rwx".
+fn prot_name(p: u32) -> &'static str {
+    match p & 0xFF {
+        PAGE_READONLY => "r--",
+        PAGE_READWRITE | PAGE_WRITECOPY => "rw-",
+        PAGE_EXECUTE => "--x",
+        PAGE_EXECUTE_READ => "r-x",
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => "rwx",
+        _ => "---",
+    }
+}
+
+fn prot_flag(name: &str) -> PyResult<u32> {
+    Ok(match name {
+        "r--" => PAGE_READONLY,
+        "rw-" => PAGE_READWRITE,
+        "--x" => PAGE_EXECUTE,
+        "r-x" => PAGE_EXECUTE_READ,
+        "rwx" => PAGE_EXECUTE_READWRITE,
+        "---" => PAGE_NOACCESS,
+        _ => {
+            return Err(err_msg(format!(
+                "invalid protection: {name:?} (use ---, r--, rw-, --x, r-x or rwx)"
+            )))
+        }
+    })
+}
+
+/// Troca a protecao e devolve a anterior (da primeira pagina).
+pub fn protect(h: &Handle, address: usize, size: usize, prot: &str) -> PyResult<&'static str> {
+    let flag = prot_flag(prot)?;
+    let mut old = 0;
+    let set = |flag: u32, old: &mut u32| unsafe {
+        VirtualProtectEx(h.0, address as *const c_void, size, flag, old)
+    };
+    if set(flag, &mut old) == 0 {
+        return Err(err_at("VirtualProtectEx", address));
+    }
+    if old & PAGE_GUARD != 0 {
+        // "rwx" nao representa a guarda: devolver o texto impediria de restaurar
+        let mut ignored = 0;
+        if set(old, &mut ignored) == 0 {
+            return Err(err_at("VirtualProtectEx (restoring guard page)", address));
+        }
+        return Err(err_msg(format!("guard page at {address:#018x}: protection not changed")));
+    }
+    Ok(prot_name(old))
+}
+
+pub fn alloc(h: &Handle, size: usize, prot: &str) -> PyResult<usize> {
+    let flag = prot_flag(prot)?;
+    let p = unsafe {
+        VirtualAllocEx(h.0, std::ptr::null(), size, MEM_COMMIT | MEM_RESERVE, flag)
+    };
+    if p.is_null() {
+        return Err(err_os("VirtualAllocEx"));
+    }
+    Ok(p as usize)
+}
+
+/// Libera o bloco inteiro que comeca em `address`.
+pub fn free(h: &Handle, address: usize) -> PyResult<()> {
+    if unsafe { VirtualFreeEx(h.0, address as *mut c_void, 0, MEM_RELEASE) } == 0 {
+        return Err(err_at("VirtualFreeEx", address));
+    }
+    Ok(())
+}
+
+pub fn is_alive(h: &Handle) -> PyResult<bool> {
+    // STILL_ACTIVE. Um programa que saia com o codigo 259 pareceria vivo; esperar no
+    // handle evitaria isso, mas exige pedir SYNCHRONIZE ao abrir.
+    const STILL_ACTIVE: u32 = 259;
+    let mut code = 0;
+    if unsafe { GetExitCodeProcess(h.0, &mut code) } == 0 {
+        return Err(err_os("GetExitCodeProcess"));
+    }
+    Ok(code == STILL_ACTIVE)
+}
+
+pub fn is_64bit(h: &Handle) -> PyResult<bool> {
+    let mut wow = 0;
+    if unsafe { IsWow64Process(h.0, &mut wow) } == 0 {
+        return Err(err_os("IsWow64Process"));
+    }
+    Ok(wow == 0)
+}
+
+/// Caminho completo do executavel.
+pub fn path(h: &Handle) -> PyResult<String> {
+    let mut buf = vec![0u16; 32768];
+    let mut n = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) } == 0 {
+        return Err(err_os("QueryFullProcessImageName"));
+    }
+    Ok(String::from_utf16_lossy(&buf[..n as usize]))
+}
+
 /// Regioes legiveis: (inicio, tamanho, protecao "rwx").
 pub fn regions(h: &Handle) -> PyResult<Vec<(usize, usize, String)>> {
     let mut out = Vec::new();
@@ -247,16 +348,10 @@ pub fn regions(h: &Handle) -> PyResult<Vec<(usize, usize, String)>> {
         }
         let start = mbi.BaseAddress as usize;
         // Guard page fica de fora: ler consome a guarda do processo alvo.
-        let prot = match mbi.Protect & 0xFF {
-            _ if mbi.State != MEM_COMMIT || mbi.Protect & PAGE_GUARD != 0 => None,
-            PAGE_READONLY => Some("r--"),
-            PAGE_READWRITE | PAGE_WRITECOPY => Some("rw-"),
-            PAGE_EXECUTE_READ => Some("r-x"),
-            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY => Some("rwx"),
-            _ => None, // NOACCESS ou so EXECUTE
-        };
-        if let Some(p) = prot {
-            out.push((start, mbi.RegionSize, p.to_string()));
+        let usable = mbi.State == MEM_COMMIT && mbi.Protect & PAGE_GUARD == 0;
+        let prot = prot_name(mbi.Protect);
+        if usable && prot.starts_with('r') {
+            out.push((start, mbi.RegionSize, prot.to_string()));
         }
         match start.checked_add(mbi.RegionSize) {
             Some(next) if next > addr => addr = next,

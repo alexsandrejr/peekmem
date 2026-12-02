@@ -7,6 +7,15 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
+### Em andamento: 0.7.0 (memória e novas funções de `Input`)
+
+**Na branch `0.7.0`**, que parte da `main` (`44bfaec`). API no `cheatsheet.txt`, decisões na
+seção 5.6 do plano. Testado nesta máquina: memória 127/127, entrada 134/134 (3 vezes),
+overlay 47/47, Rust 9. Falta, com o ok do usuário: versão 0.7.0 nos três arquivos, `main` e tag.
+
+Ideias que ficaram para depois: clicar em controle pelo texto, coordenadas em porcentagem,
+colar pela área de transferência, gravar e repetir ações.
+
 ### Publicado na 0.6.0: teclado e mouse (`pk.Input`)
 
 Na `main` (`22effda`) e no PyPI desde 02/12/2026.
@@ -45,7 +54,7 @@ As wheels 0.1.0 em `target/wheels/` e `dist/` são antigas.
 
 ### Já pronto e publicado
 
-**Estado:** núcleo completo e validado ponta a ponta no Windows — 68/68 testes
+**Estado:** núcleo completo e validado ponta a ponta no Windows — 127/127 testes
 funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
@@ -105,12 +114,12 @@ cd caminho/do/peekmem
 maturin build --release
 pip install --force-reinstall target/wheels/peekmem-<versao>-cp38-abi3-win_amd64.whl
 
-python tests/run_test.py      # memória: 68
+python tests/run_test.py      # memória: 127
 python tests/overlay_test.py  # overlay: 47, precisa de desktop
-python tests/input_test.py    # entrada: 99, precisa de desktop
+python tests/input_test.py    # entrada: 134, precisa de desktop
 ```
 
-Resultado esperado do primeiro: `RESULTADO: 68 passaram, 0 falharam`. Os outros dois podem
+Resultado esperado do primeiro: `RESULTADO: 127 passaram, 0 falharam`. Os outros dois podem
 pular casos (SKIP) se o Windows negar o foco.
 
 ### 3. Se der erro
@@ -191,10 +200,10 @@ peekmem/
 │   └── error.rs        <- peekmem.MemoryError
 ├── examples/           <- overlay_demo.py, mini_game.py, input_probe.py
 └── tests/
-    ├── run_test.py     <- teste funcional (68 casos)
+    ├── run_test.py     <- teste funcional (127 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
     ├── overlay_test.py <- overlay: confere pixels na tela (47 casos)
-    ├── input_test.py   <- entrada: confere as mensagens recebidas (99 casos)
+    ├── input_test.py   <- entrada: confere as mensagens recebidas (134 casos)
     └── README.md
 ```
 

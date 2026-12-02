@@ -67,8 +67,21 @@ pk.key_pressed(key) -> bool
     A tecla está apertada agora no teclado de verdade? Aceita combos
     ("ctrl+a") e botões do mouse ("mouse_left"). Nomes na seção 6.
 
+pk.wait_key(key, timeout=None) -> bool
+    Espera você apertar a tecla (ou botão do mouse) de verdade. Devolve False
+    se o tempo acabar. Se ela já estava apertada, precisa soltar antes.
+        pk.wait_key("f8")        # o script só continua depois do F8
+
 pk.mouse_pos() -> (x, y)
     Onde está o cursor na tela.
+
+pk.world_to_screen(matrix, pos, width, height, layout="column")
+    Transforma uma posição 3D do jogo em (x, y) na tela, para desenhar no
+    overlay. Devolve None se o ponto estiver atrás da câmera.
+        m = proc.read_mat4(endereço_da_matriz)
+        p = pk.world_to_screen(m, (10.0, 5.0, 2.0), *ov.size)
+    layout: "column" ou "row", conforme o jogo guarda a matriz. Se os pontos
+    saírem no lugar errado, experimente o outro.
 
 pk.__version__
     Versão instalada, por exemplo "0.6.0".
@@ -89,6 +102,16 @@ pk.Process(pid)
 proc.pid
     PID do processo aberto.
 
+proc.is_alive
+    True enquanto o programa está aberto.
+
+proc.is_64bit
+    False se o programa é de 32 bits. Nesse caso use read_ptr32 e
+    read_ptr_chain32.
+
+proc.path
+    Caminho completo do .exe.
+
 --- Números --------------------------------------------------------------------
 
   Para ler:      valor = proc.read_i32(endereço)
@@ -107,7 +130,8 @@ proc.pid
   read_f32(address)    write_f32(address, v)   4 bytes, decimal ("float" em C)
   read_f64(address)    write_f64(address, v)   8 bytes, decimal ("double" em C)
   read_bool(address)   write_bool(address, v)  1 byte,  True ou False
-  read_ptr(address)    (use write_u64)         8 bytes, um endereço (x64)
+  read_ptr(address)    (use write_u64)         8 bytes, um endereço (64 bits)
+  read_ptr32(address)  (use write_u32)         4 bytes, um endereço (32 bits)
 
 --- Texto ----------------------------------------------------------------------
 
@@ -117,6 +141,12 @@ read_string(address, max=64) -> str
 write_string(address, text, nul=True)
     Escreve o texto em UTF-8. Com nul=True, põe um byte zero no fim.
     Confira antes se o texto cabe no espaço do programa.
+
+read_wstring(address, max=64) -> str
+write_wstring(address, text, nul=True)
+    O mesmo, em UTF-16 (2 bytes por caractere), comum em programas Windows.
+    Se read_string devolver só a primeira letra, use esta.
+    max conta caracteres, e não bytes (um emoji conta como 2).
 
 --- Posição e matriz -----------------------------------------------------------
 
@@ -142,8 +172,19 @@ write_bytes(address, data)
 read_batch(addresses, size) -> list
     Lê size bytes de cada endereço: [bytes, bytes, ...]
 
-read_batch_f32(addresses) -> list
-    Lê um f32 de cada endereço: [float, float, ...]
+  Números: array lê count valores seguidos a partir de um endereço; batch lê
+  um valor de cada endereço. Os dois devolvem uma lista.
+
+  Seguidos (array)                  Espalhados (batch)         Tipo
+  --------------------------------  -------------------------  ---------------------
+  read_array_i16(address, count)    read_batch_i16(addresses)  2 bytes
+  read_array_u16(address, count)    read_batch_u16(addresses)  2 bytes, sem negativo
+  read_array_i32(address, count)    read_batch_i32(addresses)  4 bytes
+  read_array_u32(address, count)    read_batch_u32(addresses)  4 bytes, sem negativo
+  read_array_i64(address, count)    read_batch_i64(addresses)  8 bytes
+  read_array_u64(address, count)    read_batch_u64(addresses)  8 bytes, sem negativo
+  read_array_f32(address, count)    read_batch_f32(addresses)  decimal (float)
+  read_array_f64(address, count)    read_batch_f64(addresses)  decimal (double)
 
 write_batch(items)
     Escreve vários: proc.write_batch([(end1, b"\x01"), (end2, b"\xff")])
@@ -157,6 +198,9 @@ read_ptr_chain(base, offsets) -> int
         a = read_ptr(base + 0x18)
         a = read_ptr(a + 0x40)
         devolve a + 0x8          (o último só é somado)
+
+read_ptr_chain32(base, offsets) -> int
+    O mesmo para programas de 32 bits (proc.is_64bit é False).
 
 --- Módulos (o .exe e as .dll) e regiões ---------------------------------------
 
@@ -172,6 +216,22 @@ list_modules() -> list
 regions() -> list
     Partes da memória que dá para ler: [(início, tamanho, proteção), ...]
     Proteção: r = ler, w = escrever, x = executar. Exemplo: "rw-".
+
+--- Proteção e memória nova ----------------------------------------------------
+
+  Proteções: "r--" "rw-" "r-x" "rwx" "--x" "---" (sem acesso)
+
+protect(address, size, prot) -> str
+    Muda a proteção e devolve a anterior. Vale para páginas inteiras (4 KB).
+        antes = proc.protect(endereço, 16, "rwx")
+        proc.write_bytes(endereço, b"\x90\x90")
+        proc.protect(endereço, 16, antes)
+
+alloc(size, prot="rw-") -> int
+    Cria memória nova no programa e devolve o endereço.
+
+free(address)
+    Libera a memória criada com alloc. Não use em outros endereços.
 
 --- Procurar um padrão de bytes (AOB scan) -------------------------------------
 
@@ -309,15 +369,21 @@ fake_focus()
 
 --- Teclado --------------------------------------------------------------------
 
-press(key, hold=0.06, method=None)
+press(key, hold=0.06, method=None, gap=0.0)
     Aperta e solta: inp.press("f1"), inp.press("ctrl+shift+a")
-    hold é quanto tempo fica apertada.
+    hold é quanto tempo fica apertada. gap é a pausa entre as teclas do combo:
+    experimente gap=0.03 se a janela ignorar o Ctrl ou o Shift.
 
 key_down(key, method=None)
     Aperta e deixa apertada.
 
 key_up(key, method=None)
     Solta.
+
+hold(key, method=None)
+    Segura durante o bloco e solta no fim, mesmo se der erro:
+        with inp.hold("shift"):
+            inp.click(100, 50)
 
 write(text, interval=0.0, mode="char", method=None)
     Digita um texto. interval é a pausa entre os caracteres.
@@ -347,15 +413,43 @@ mouse_up(x=None, y=None, button="left", method=None)
 move_to(x, y, duration=0.0, method=None)
     Move até (x, y). Com duration, vai aos poucos.
 
-move_rel(dx, dy)
+move_rel(dx, dy, duration=0.0)
     Move o mouse de verdade a partir de onde está (câmera de jogo).
+    Com duration, vai aos poucos. Se a aceleração do mouse do Windows estiver
+    ligada, a distância pode mudar.
 
 drag(x1, y1, x2, y2, button="left", duration=0.2, hold=0.06, method=None)
     Arrasta de (x1, y1) até (x2, y2). hold é a espera antes e depois de mover.
 
+drag_path(points, button="left", duration=0.2, hold=0.06, method=None)
+    Arrasta passando por vários pontos, sem soltar no meio:
+        inp.drag_path([(0, 0), (50, 80), (200, 90)], duration=0.5)
+    duration é o tempo do caminho todo.
+
 scroll(amount, x=None, y=None, horizontal=False, method=None)
     Roda do mouse: 3 sobe, -3 desce. Com horizontal=True, positivo vai para
     a direita.
+
+--- Sequências e repetição -----------------------------------------------------
+
+  Um passo pode ser:
+      "ctrl+a"              uma tecla ou combo
+      0.5                   uma pausa em segundos
+      ("click", 10, 20)     um método deste Input, com os parâmetros dele
+                            (press, key_down, key_up, write, click, mouse_down,
+                            mouse_up, move_to, move_rel, drag, drag_path, scroll)
+
+sequence(steps, method=None)
+    Faz os passos em ordem. Se um falhar, solta o que a sequência apertou.
+        inp.sequence(["f1", 0.5, "ctrl+a", ("click", 10, 20)])
+
+repeat(step, times=None, interval=0.1, stop=None, method=None) -> int
+    Repete um passo, ou uma lista de passos. Dê times, stop ou os dois.
+    stop é uma tecla de verdade que encerra (use uma que os passos não apertem);
+    é conferida entre uma repetição e outra.
+    Devolve quantas vezes repetiu.
+        inp.repeat("f1", times=10, interval=0.2)
+        inp.repeat(["f1", 0.5, "f2"], stop="f8")
 
 --- Soltar tudo ----------------------------------------------------------------
 
@@ -389,7 +483,7 @@ release_all()
 
   Avançado           código virtual: 0x41      scan code: "sc:1e" ou "sc:e048"
 
-  Só em pk.key_pressed (botões do mouse):
+  Só em pk.key_pressed e pk.wait_key (botões do mouse):
                      mouse_left mouse_right mouse_middle mouse_x1 mouse_x2
 
 

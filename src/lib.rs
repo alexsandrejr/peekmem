@@ -17,6 +17,7 @@ mod raw;
 mod scan;
 mod window;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// PID de um processo pelo nome do executavel, ou None.
@@ -37,6 +38,33 @@ fn open_process(name: &str) -> PyResult<process::Process> {
     process::Process::from_name(name)
 }
 
+/// Posicao 3D -> pixel, com a view-projection de 16 floats. None se o ponto estiver
+/// atras da camera. `layout`: "column" (x em m[0], m[4], m[8], m[12]) ou "row"
+/// (x em m[0], m[1], m[2], m[3]).
+#[pyfunction]
+#[pyo3(signature = (matrix, pos, width, height, layout = "column"))]
+fn world_to_screen(
+    matrix: [f64; 16],
+    pos: (f64, f64, f64),
+    width: f64,
+    height: f64,
+    layout: &str,
+) -> PyResult<Option<(f64, f64)>> {
+    let (line, step) = match layout {
+        "column" => (1, 4),
+        "row" => (4, 1),
+        _ => return Err(PyValueError::new_err(format!("unknown layout {layout:?}: use column or row"))),
+    };
+    let clip = |i: usize| {
+        let m = |j: usize| matrix[i * line + j * step];
+        m(0) * pos.0 + m(1) * pos.1 + m(2) * pos.2 + m(3)
+    };
+    let w = clip(3);
+    let x = (1.0 + clip(0) / w) * width / 2.0;
+    let y = (1.0 - clip(1) / w) * height / 2.0;
+    Ok((w > 0.001 && x.is_finite() && y.is_finite()).then_some((x, y)))
+}
+
 #[pymodule]
 fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -47,5 +75,6 @@ fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pid_by_name, m)?)?;
     m.add_function(wrap_pyfunction!(list_processes, m)?)?;
     m.add_function(wrap_pyfunction!(open_process, m)?)?;
+    m.add_function(wrap_pyfunction!(world_to_screen, m)?)?;
     Ok(())
 }

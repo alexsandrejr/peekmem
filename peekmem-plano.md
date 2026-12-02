@@ -104,6 +104,16 @@ proc.write_string(addr, "texto", nul=True)
 proc.list_modules()       # -> list[(nome, base, tamanho)]
 pk.list_processes()       # -> list[(pid, nome)]
 
+# 0.7.0
+proc.is_alive / proc.is_64bit / proc.path            # propriedades
+proc.read_ptr32(addr); proc.read_ptr_chain32(base, [..])   # alvo de 32 bits
+proc.read_array_i16/u16/i32/u32/i64/u64/f32/f64(addr, n)
+proc.read_batch_i16/u16/i32/u32/i64/u64/f32/f64([a1, a2])
+proc.read_wstring(addr, max=64); proc.write_wstring(addr, "texto", nul=True)
+proc.protect(addr, size, "rwx")                      # -> protecao anterior
+proc.alloc(size, "rw-"); proc.free(addr)
+pk.world_to_screen(mat4, pos, w, h, "column"|"row")  # -> (x, y) | None
+
 # regioes legiveis
 proc.regions()            # -> list[(inicio, tamanho, "rwx")]
 ```
@@ -218,6 +228,18 @@ Limite: não aparece sobre tela cheia exclusiva.
 Teste: `tests/input_test.py` (precisa de desktop; move o cursor e toma o foco).
 Sem teste: jogo real, DPI diferente de 100%, vários monitores, botões trocados, alvo
 como administrador.
+
+### 5.6 Versão 0.7.0 — EM ANDAMENTO na branch `0.7.0` (2026-12-02)
+- Sem `u8`/`i8` em array e batch: `read_bytes` e `read_batch(..., 1)` já cobrem.
+- `is_alive` usa `GetExitCodeProcess`: quem sai com o código 259 parece vivo. Esperar no
+  handle evitaria isso, mas exigiria pedir `SYNCHRONIZE` ao abrir.
+- `protect` em guard page desfaz a troca e levanta erro: a guarda não cabe no texto "rwx".
+- `read_ptr_chain32` soma em 32 bits, então offset negativo é `0xFFFFFFF0`.
+- `Input.hold` só solta o que ele mesmo apertou. `sequence`/`repeat` conferem todos os
+  passos antes do primeiro e, no erro, soltam o que deixaram apertado. A trava é por passo:
+  outra thread com o mesmo `Input` pode entrar entre eles.
+- `wait_key` e `stop` só contam um apertar novo, e pegam toque rápido pelo bit baixo do
+  `GetAsyncKeyState`. `stop` é conferido entre repetições, não no meio de um passo.
 
 ---
 

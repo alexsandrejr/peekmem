@@ -14,7 +14,7 @@ pip install --force-reinstall target/wheels/peekmem-*.whl
 python tests/run_test.py
 ```
 
-Resultado esperado: 68 passaram, 0 falharam.
+Resultado esperado: 127 passaram, 0 falharam.
 
 `overlay_test.py` e `input_test.py` precisam de desktop. O de entrada move o cursor e
 toma o foco por alguns segundos.

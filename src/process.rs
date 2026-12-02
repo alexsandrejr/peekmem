@@ -66,6 +66,32 @@ fn merge_spans(parts: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize
     out
 }
 
+/// Bytes -> valores. So para tipos numericos, em que qualquer bit vale.
+fn to_values<T: Copy>(buf: &[u8]) -> Vec<T> {
+    buf.chunks_exact(std::mem::size_of::<T>())
+        // SAFETY: cada pedaco tem size_of::<T>() bytes; a leitura nao exige alinhamento.
+        .map(|b| unsafe { (b.as_ptr() as *const T).read_unaligned() })
+        .collect()
+}
+
+/// Segue todos os offsets menos o ultimo, que so e somado.
+fn follow(
+    base: usize,
+    offsets: &[usize],
+    add: impl Fn(usize, usize) -> usize,
+    read: impl Fn(usize) -> PyResult<usize>,
+) -> PyResult<usize> {
+    let Some((last, hops)) = offsets.split_last() else { return Ok(base) };
+    let mut addr = base;
+    for (i, off) in hops.iter().enumerate() {
+        addr = read(add(addr, *off))?;
+        if addr == 0 {
+            return Err(err_msg(format!("null pointer at hop {i} of the chain (base {base:#x})")));
+        }
+    }
+    Ok(add(addr, *last))
+}
+
 #[pyclass(module = "peekmem")]
 pub struct Process {
     #[pyo3(get)]
@@ -92,6 +118,28 @@ impl Process {
         let n = std::mem::size_of::<T>();
         let buf = unsafe { std::slice::from_raw_parts(&value as *const T as *const u8, n) };
         raw::write(&self.handle, address, buf)
+    }
+
+    fn read_array<T: Copy + Send>(
+        &self,
+        py: Python<'_>,
+        address: usize,
+        count: usize,
+    ) -> PyResult<Vec<T>> {
+        py.detach(|| {
+            let size = count
+                .checked_mul(std::mem::size_of::<T>())
+                .ok_or_else(|| err_msg(format!("array too large: {count} items")))?;
+            let mut buf = zeroed(size)?;
+            if size > 0 {
+                raw::read(&self.handle, address, &mut buf)?;
+            }
+            Ok(to_values(&buf))
+        })
+    }
+
+    fn read_batch_pod<T: Copy>(&self, py: Python<'_>, addrs: &[usize]) -> PyResult<Vec<T>> {
+        Ok(to_values(&self.read_batch_raw(py, addrs, std::mem::size_of::<T>())?))
     }
 
     fn module_range(&self, name: &str) -> PyResult<(usize, usize)> {
@@ -184,6 +232,24 @@ impl Process {
         Self::new(pid)
     }
 
+    /// O processo ainda esta aberto?
+    #[getter]
+    fn is_alive(&self) -> PyResult<bool> {
+        raw::is_alive(&self.handle)
+    }
+
+    /// False = 32 bits: use `read_ptr32` e `read_ptr_chain32`.
+    #[getter]
+    fn is_64bit(&self) -> PyResult<bool> {
+        raw::is_64bit(&self.handle)
+    }
+
+    /// Caminho completo do executavel.
+    #[getter]
+    fn path(&self) -> PyResult<String> {
+        raw::path(&self.handle)
+    }
+
     // ------------------------------------------------------ cru ---
 
     /// Le `size` bytes crus.
@@ -218,13 +284,56 @@ impl Process {
             .collect())
     }
 
-    /// Como `read_batch`, mas devolve um f32 por endereco.
+    // Como `read_batch`, mas devolve um numero por endereco.
+    fn read_batch_i16(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<i16>> {
+        self.read_batch_pod(py, &addresses)
+    }
+    fn read_batch_u16(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<u16>> {
+        self.read_batch_pod(py, &addresses)
+    }
+    fn read_batch_i32(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<i32>> {
+        self.read_batch_pod(py, &addresses)
+    }
+    fn read_batch_u32(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<u32>> {
+        self.read_batch_pod(py, &addresses)
+    }
+    fn read_batch_i64(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<i64>> {
+        self.read_batch_pod(py, &addresses)
+    }
+    fn read_batch_u64(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<u64>> {
+        self.read_batch_pod(py, &addresses)
+    }
     fn read_batch_f32(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<f32>> {
-        let buf = self.read_batch_raw(py, &addresses, 4)?;
-        Ok(buf
-            .chunks_exact(4)
-            .map(|b| f32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
-            .collect())
+        self.read_batch_pod(py, &addresses)
+    }
+    fn read_batch_f64(&self, py: Python<'_>, addresses: Vec<usize>) -> PyResult<Vec<f64>> {
+        self.read_batch_pod(py, &addresses)
+    }
+
+    // Lista: `count` numeros seguidos a partir de `address`, em 1 syscall.
+    fn read_array_i16(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<i16>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_u16(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<u16>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_i32(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<i32>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_u32(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<u32>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_i64(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<i64>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_u64(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<u64>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_f32(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<f32>> {
+        self.read_array(py, address, count)
+    }
+    fn read_array_f64(&self, py: Python<'_>, address: usize, count: usize) -> PyResult<Vec<f64>> {
+        self.read_array(py, address, count)
     }
 
     /// Escreve varios `(endereco, bytes)`, na ordem. Itens seguidos e colados viram
@@ -276,6 +385,10 @@ impl Process {
     }
     /// Ponteiro do tamanho nativo (8 bytes em x64).
     fn read_ptr(&self, address: usize) -> PyResult<usize> { self.read_pod(address) }
+    /// Ponteiro de um processo de 32 bits (4 bytes).
+    fn read_ptr32(&self, address: usize) -> PyResult<usize> {
+        Ok(self.read_pod::<u32>(address)? as usize)
+    }
 
     fn write_i8(&self, address: usize, v: i8) -> PyResult<()> { self.write_pod(address, v) }
     fn write_u8(&self, address: usize, v: u8) -> PyResult<()> { self.write_pod(address, v) }
@@ -329,6 +442,22 @@ impl Process {
         raw::write(&self.handle, address, &data)
     }
 
+    /// Texto UTF-16 terminado em NUL, lendo no maximo `max` unidades de 2 bytes.
+    #[pyo3(signature = (address, max = 64))]
+    fn read_wstring(&self, py: Python<'_>, address: usize, max: usize) -> PyResult<String> {
+        let units: Vec<u16> = self.read_array(py, address, max)?;
+        let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+        Ok(String::from_utf16_lossy(&units[..end]))
+    }
+
+    /// Como `write_string`, em UTF-16.
+    #[pyo3(signature = (address, text, nul = true))]
+    fn write_wstring(&self, address: usize, text: &str, nul: bool) -> PyResult<()> {
+        let units = text.encode_utf16().chain(nul.then_some(0));
+        let data: Vec<u8> = units.flat_map(u16::to_le_bytes).collect();
+        raw::write(&self.handle, address, &data)
+    }
+
     /// Resolve cadeia de ponteiros: segue todos os offsets menos o ultimo,
     /// que e somado ao endereco final.
     ///
@@ -336,23 +465,14 @@ impl Process {
     ///   para cada offset menos o ultimo: addr = read_ptr(addr + offset)
     ///   retorna addr + ultimo_offset
     fn read_ptr_chain(&self, base: usize, offsets: Vec<usize>) -> PyResult<usize> {
-        if offsets.is_empty() {
-            return Ok(base);
-        }
-        let mut addr = base;
-        let last = offsets.len() - 1;
-        for (i, off) in offsets.iter().enumerate() {
-            if i == last {
-                return Ok(addr.wrapping_add(*off));
-            }
-            addr = self.read_pod::<usize>(addr.wrapping_add(*off))?;
-            if addr == 0 {
-                return Err(err_msg(format!(
-                    "null pointer at hop {i} of the chain (base {base:#x})"
-                )));
-            }
-        }
-        unreachable!()
+        follow(base, &offsets, usize::wrapping_add, |a| self.read_pod(a))
+    }
+
+    /// `read_ptr_chain` de um processo de 32 bits: ponteiros de 4 bytes, e a soma
+    /// da a volta em 4 GB (um offset negativo e 0xFFFFFFF0, por exemplo).
+    fn read_ptr_chain32(&self, base: usize, offsets: Vec<usize>) -> PyResult<usize> {
+        let add = |a: usize, b: usize| a.wrapping_add(b) & 0xFFFF_FFFF;
+        follow(base, &offsets, add, |a| self.read_ptr32(a))
     }
 
     // --------------------------------------------------- modulos ---
@@ -386,6 +506,25 @@ impl Process {
     /// protecao no formato "rwx" (ex: "r-x"). Guard pages ficam de fora.
     fn regions(&self, py: Python<'_>) -> PyResult<Vec<(usize, usize, String)>> {
         py.detach(|| raw::regions(&self.handle))
+    }
+
+    // ------------------------------------- protecao e alocacao ---
+
+    /// Troca a protecao ("rwx", "rw-"...) e devolve a anterior, para restaurar
+    /// depois. Vale para as paginas inteiras; a anterior e a da primeira.
+    fn protect(&self, address: usize, size: usize, prot: &str) -> PyResult<&'static str> {
+        raw::protect(&self.handle, address, size, prot)
+    }
+
+    /// Reserva memoria no processo e devolve o endereco.
+    #[pyo3(signature = (size, prot = "rw-"))]
+    fn alloc(&self, size: usize, prot: &str) -> PyResult<usize> {
+        raw::alloc(&self.handle, size, prot)
+    }
+
+    /// Libera um bloco devolvido por `alloc`.
+    fn free(&self, address: usize) -> PyResult<()> {
+        raw::free(&self.handle, address)
     }
 
     // ------------------------------------------------- AOB scan ---

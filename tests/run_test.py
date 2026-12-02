@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, tempfile, time
+import json, os, struct, subprocess, sys, tempfile, time
 import peekmem as pk
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -150,6 +150,82 @@ try:
         check("write_batch c/ invalido", "0x0000000000000010" in str(e), True)
         check("write_batch para no erro", (p.read_bytes(w + 40, 2), p.read_bytes(w + 44, 2)), (b"ok", b"\0\0"))
 
+    print("\n-- arrays e batch tipado --")
+    check("read_array_f32", p.read_array_f32(a["arr"], 20000) == [float(i) for i in range(20000)], True)
+    check("read_array vazio", p.read_array_f32(a["arr"], 0), [])
+    for t, f in [("i16", "h"), ("u16", "H"), ("i32", "i"), ("u32", "I"), ("i64", "q"), ("u64", "Q"), ("f32", "f"), ("f64", "d")]:
+        vals = [1, 2, 100] if t[0] == "u" else [-1, 2, -100]
+        p.write_bytes(w, struct.pack(f"<3{f}", *vals))
+        n = struct.calcsize("<" + f)
+        check(f"read_array_{t}", getattr(p, f"read_array_{t}")(w, 3), vals)
+        check(f"read_batch_{t}", getattr(p, f"read_batch_{t}")([w + 2 * n, w]), [vals[2], vals[0]])
+
+    print("\n-- UTF-16 --")
+    check("read_wstring", p.read_wstring(a["wide"], 10), "Olá, 世界")
+    p.write_bytes(w, b"\xff" * 64)
+    p.write_wstring(w, "é😀")
+    check("write_wstring", (p.read_wstring(w, 8), p.read_bytes(w, 10)), ("é😀", "é😀\0".encode("utf-16-le") + b"\xff\xff"))
+    p.write_wstring(w, "X", nul=False)
+    check("write_wstring sem NUL", p.read_wstring(w, 8), "X😀")
+    check("read_wstring max", p.read_wstring(a["wide"], 3), "Olá")
+
+    print("\n-- protecao e alocacao --")
+    m = p.alloc(8192)
+    prot_at = lambda addr: [r[2] for r in p.regions() if r[0] <= addr < r[0] + r[1]]
+    check("alloc", (p.read_bytes(m, 4), prot_at(m)), (b"\0" * 4, ["rw-"]))
+    check("protect devolve antiga", p.protect(m, 4096, "r--"), "rw-")
+    check("protect vale", (prot_at(m), prot_at(m + 4096)), (["r--"], ["rw-"]))
+    for prot in ["r-x", "rwx", "--x", "---"]:
+        p.protect(m, 4096, prot)
+        check(f"protect {prot}", prot_at(m), [prot] if prot[0] == "r" else [])
+    check("protect restaura", (p.protect(m, 4096, "rw-"), prot_at(m)), ("---", ["rw-"]))
+    p.free(m)
+    check("free", prot_at(m), [])
+
+    print("\n-- informacoes e 32 bits --")
+    check("is_alive", p.is_alive, True)
+    check("is_64bit", p.is_64bit, sys.maxsize > 2**32)
+    cmd32 = os.path.join(os.environ["SystemRoot"], "SysWOW64", "cmd.exe")
+    sub32 = subprocess.Popen([cmd32], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        p32 = pk.Process(sub32.pid)
+        check("is_64bit (32 bits)", p32.is_64bit, False)
+        check("path", os.path.samefile(p32.path, cmd32), True)
+        m = p32.alloc(4096)
+        check("alloc 32 bits", m < 2**32, True)
+        p32.write_u32(m, m + 0x100)
+        p32.write_u32(m + 4, 0xFFFFFFFF)  # lixo ao lado: read_ptr leria 8 bytes
+        p32.write_u32(m + 0x110, m + 0x200)
+        check("read_ptr32", p32.read_ptr32(m), m + 0x100)
+        check("read_ptr_chain32", p32.read_ptr_chain32(m, [0, 0x10, 0x8]), m + 0x208)
+        check("chain32 offset negativo", p32.read_ptr_chain32(m + 4, [0xFFFFFFFC, 0x10, 0]), m + 0x200)
+        check("chain32 vazia", p32.read_ptr_chain32(m, []), m)
+        try:
+            p32.read_ptr_chain32(m, [0x300, 0]); check("chain32 nulo", "sem excecao", "MemoryError")
+        except pk.MemoryError as e:
+            check("chain32 nulo", "null pointer at hop 0" in str(e), True)
+        sub32.kill(); sub32.wait()
+        check("is_alive (fechado)", p32.is_alive, False)
+    finally:
+        sub32.kill(); sub32.wait()
+
+    print("\n-- world_to_screen --")
+    # camera na origem olhando para +z: w = z, x e y divididos por z
+    row = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,1,0]
+    col = [row[i * 4 + j] for j in range(4) for i in range(4)]
+    for layout, mat in [("row", row), ("column", col)]:
+        w2s = lambda pos: pk.world_to_screen(mat, pos, 800, 600, layout)
+        check(f"centro {layout}", w2s((0, 0, 10)), (400.0, 300.0))
+        check(f"direita e acima {layout}", w2s((5, 5, 10)), (600.0, 150.0))
+        check(f"atras {layout}", w2s((5, 5, -10)), None)
+    shift = [1,0,0,2, 0,1,0,0, 0,0,1,0, 0,0,0,1]  # desloca x em 2
+    check("translacao", pk.world_to_screen(shift, (-2, 0, 0), 800, 600, "row"), (400.0, 300.0))
+    for name, args in [("layout", (row, (0, 0, 1), 8, 6, "x")), ("matriz curta", (row[:9], (0, 0, 1), 8, 6))]:
+        try:
+            pk.world_to_screen(*args); check(f"w2s {name} invalido", "sem excecao", "ValueError")
+        except ValueError:
+            check(f"w2s {name} invalido", "ValueError", "ValueError")
+
     print("\n-- erros nao sao silenciosos --")
     for name, fn in [("endereco invalido", lambda: p.read_i32(0x10)),
                      ("read_string gigante", lambda: p.read_string(a["text"], 2**60)),
@@ -165,6 +241,14 @@ try:
                      ("batch fim do espaco", lambda: p.read_batch([2**64-2, 2**64-1], 4)),
                      ("batch overflow",    lambda: p.read_batch([a["i32"]]*4, 2**62)),
                      ("batch gigante",     lambda: p.read_batch([a["i32"]]*2, 2**60)),
+                     ("array gigante",     lambda: p.read_array_f32(a["arr"], 2**58)),
+                     ("array overflow",    lambda: p.read_array_f64(a["arr"], 2**62)),
+                     ("array invalido",    lambda: p.read_array_i32(0x10, 4)),
+                     ("read_wstring gigante", lambda: p.read_wstring(a["wide"], 2**60)),
+                     ("protect invalido",  lambda: p.protect(a["wbuf"], 8, "xyz")),
+                     ("protect nao mapeado", lambda: p.protect(0x10, 8, "rw-")),
+                     ("alloc zero",        lambda: p.alloc(0)),
+                     ("free invalido",     lambda: p.free(0x10)),
                      ("modulo inexistente", lambda: p.module_base("nope.dll")),
                      ("padrao invalido",    lambda: p.aob_scan("ZZ", a["patt"], 64))]:
         try:
