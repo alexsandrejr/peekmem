@@ -192,7 +192,7 @@ quadro, 144 fps com vsync, 2 execuções de 10 s cada; GTX 1650 + UHD Graphics):
 
 Limite: não aparece sobre tela cheia exclusiva.
 
-### 5.5 Teclado e mouse — FEITO (2026-12-02), ainda sem release
+### 5.5 Teclado e mouse — FEITO (2026-12-02), na 0.6.0
 `pk.Input(alvo, metodo)` em `src/input.rs`; tabela de métodos no README.
 
 - `attach`: o estado trocado por `SetKeyboardState` só vale **enquanto** as threads

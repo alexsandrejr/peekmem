@@ -32,6 +32,9 @@ pk.list_processes()    # [(pid, nome), ...]
 proc.list_modules()    # [(nome, base, tamanho), ...]
 ```
 
+Todas as funções, com parâmetros e retornos:
+[`cheatsheet.txt`](https://github.com/alexsandrejr/peekmem/blob/main/cheatsheet.txt).
+
 ## Overlay
 
 Desenha por cima de outra janela com Direct2D, sem dependências extras. Não
@@ -136,6 +139,7 @@ peekmem/
 ├── Cargo.toml          # crate cdylib + perfil release agressivo
 ├── pyproject.toml      # build via maturin
 ├── peekmem.pyi         # type stubs (autocomplete no PyCharm)
+├── cheatsheet.txt      # todas as funções
 ├── README.md
 ├── COMECE-AQUI.md      # estado atual e como continuar
 ├── peekmem-plano.md    # plano, decisões e roadmap detalhado
