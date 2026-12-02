@@ -113,11 +113,11 @@ endereço em hex e causa.
 | Decisão | Por quê |
 |---|---|
 | `read_pod<T>` genérico com buffer na stack | zero alocação no heap por leitura |
-| `PyBytes::new_bound_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
+| `PyBytes::new_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
 | `read_vec3`/`read_mat4` numa leitura | 1 syscall em vez de 3 ou 16 (**medido 2,92x**) |
 | AOB scan lê a região inteira de uma vez | 1 syscall em vez de N |
 | AOB scan com âncora via `memchr` (SIMD) | pula a maior parte do buffer sem comparar |
-| AOB scan dentro de `py.allow_threads` | libera o GIL durante trabalho CPU-bound |
+| AOB scan dentro de `py.detach` | libera o GIL durante trabalho CPU-bound |
 | Cache de `module_base` (`Mutex<HashMap>`) | evita reenumerar módulos a cada chamada |
 | `lto = "fat"`, `codegen-units = 1` | otimização entre crates no release |
 | `extension-module` como feature opcional | permite `cargo test --no-default-features` sem erro de linker |

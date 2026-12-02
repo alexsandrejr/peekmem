@@ -52,7 +52,7 @@ fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<process::Process>()?;
     m.add_class::<overlay::Overlay>()?;
-    m.add("MemoryError", m.py().get_type_bound::<error::MemoryError>())?;
+    m.add("MemoryError", m.py().get_type::<error::MemoryError>())?;
     m.add_function(wrap_pyfunction!(pid_by_name, m)?)?;
     m.add_function(wrap_pyfunction!(open_process, m)?)?;
     Ok(())

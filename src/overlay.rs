@@ -380,7 +380,7 @@ fn window_of_pid(pid: u32) -> Option<HWND> {
     s.best.map(|(_, h)| h)
 }
 
-/// Janela + GPU. Separado do pyclass pra poder ir pra dentro do allow_threads.
+/// Janela + GPU. Separado do pyclass pra poder ir pra dentro do detach.
 struct Inner {
     target: HWND,
     hwnd: HWND,
@@ -403,9 +403,12 @@ struct Inner {
 }
 
 // SAFETY: toda chamada publica confere que esta na thread criadora (`check`), e o
-// allow_threads roda o closure nessa mesma thread. Fora dela so acontece o Drop,
+// detach roda o closure nessa mesma thread. Fora dela so acontece o Drop,
 // que nao usa a janela diretamente.
 unsafe impl Send for Inner {}
+// SAFETY: por `&self` so se leem campos simples (tid, area, images), nunca COM nem
+// a janela; e o PyO3 nao deixa haver `&mut self` ao mesmo tempo.
+unsafe impl Sync for Inner {}
 
 impl Inner {
     fn new(target: HWND, foreground_only: bool) -> Result<Self> {
@@ -709,7 +712,7 @@ impl Overlay {
     fn end(&mut self, py: Python<'_>) -> PyResult<()> {
         self.check()?;
         let inner = &mut self.inner;
-        py.allow_threads(|| inner.flush()).map_err(os_err)
+        py.detach(|| inner.flush()).map_err(os_err)
     }
 
     /// (largura, altura) da area do alvo, em pixels.

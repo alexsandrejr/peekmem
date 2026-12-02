@@ -7,7 +7,7 @@
 //!   3. So nos candidatos faz a comparacao completa com mascara.
 //!
 //! O scan e CPU-bound puro, entao quem chama deve rodar dentro de
-//! `py.allow_threads(...)` pra liberar o GIL (ver process.rs).
+//! `py.detach(...)` pra liberar o GIL (ver process.rs).
 
 use crate::error::err_msg;
 use pyo3::PyResult;

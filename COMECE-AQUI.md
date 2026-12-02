@@ -82,8 +82,6 @@ Resultado esperado: `RESULTADO: 52 passaram, 0 falharam`.
 
 ## Próximos passos
 
-Prioridade clara, pelo que o benchmark mostrou:
-
 Roadmap concluído na 0.3.0. Sem teste ainda: overlay em jogo real, vários
 monitores, DPI misto e queda real da GPU.
 

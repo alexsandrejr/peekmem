@@ -92,7 +92,7 @@ impl Process {
 
     /// Le `size` bytes de cada endereco num buffer so, com o GIL liberado.
     fn read_batch_raw(&self, py: Python<'_>, addrs: &[usize], size: usize) -> PyResult<Vec<u8>> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let too_big = || err_msg(format!("batch too large: {} x {size} bytes", addrs.len()));
             let total = addrs.len().checked_mul(size).ok_or_else(too_big)?;
             let mut buf = zeroed(total)?;
@@ -131,9 +131,9 @@ impl Process {
         address: usize,
         size: usize,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        // PyBytes::new_bound_with escreve direto no buffer do objeto Python:
+        // PyBytes::new_with escreve direto no buffer do objeto Python:
         // zero copia intermediaria.
-        PyBytes::new_bound_with(py, size, |buf| raw::read(&self.handle, address, buf))
+        PyBytes::new_with(py, size, |buf| raw::read(&self.handle, address, buf))
     }
 
     fn write_bytes(&self, address: usize, data: &[u8]) -> PyResult<()> {
@@ -152,7 +152,7 @@ impl Process {
     ) -> PyResult<Vec<Bound<'py, PyBytes>>> {
         let buf = self.read_batch_raw(py, &addresses, size)?;
         Ok((0..addresses.len())
-            .map(|i| PyBytes::new_bound(py, &buf[i * size..][..size]))
+            .map(|i| PyBytes::new(py, &buf[i * size..][..size]))
             .collect())
     }
 
@@ -275,7 +275,7 @@ impl Process {
     /// Regioes legiveis do processo: lista de (inicio, tamanho, protecao), com
     /// protecao no formato "rwx" (ex: "r-x"). Guard pages ficam de fora.
     fn regions(&self, py: Python<'_>) -> PyResult<Vec<(usize, usize, String)>> {
-        py.allow_threads(|| raw::regions(&self.handle))
+        py.detach(|| raw::regions(&self.handle))
     }
 
     // ------------------------------------------------- AOB scan ---
@@ -295,7 +295,7 @@ impl Process {
         if size < pat.len() {
             return Ok(None);
         }
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut buf = zeroed(size)?;
             raw::read(&self.handle, start, &mut buf)?;
             Ok(pat.find(&buf).map(|off| start + off))
@@ -314,7 +314,7 @@ impl Process {
         if size < pat.len() {
             return Ok(Vec::new());
         }
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut buf = zeroed(size)?;
             raw::read(&self.handle, start, &mut buf)?;
             Ok(pat.find_all(&buf).into_iter().map(|o| start + o).collect())
@@ -330,7 +330,7 @@ impl Process {
         pattern: &str,
     ) -> PyResult<Option<usize>> {
         let pat = Pattern::parse(pattern)?;
-        py.allow_threads(|| {
+        py.detach(|| {
             let (base, size) = self.module_range(module)?;
             let parts = raw::regions(&self.handle)?
                 .into_iter()
@@ -361,7 +361,7 @@ impl Process {
         if let Some(p) = prot.filter(|p| !["r--", "rw-", "r-x", "rwx"].contains(p)) {
             return Err(err_msg(format!("invalid protection: {p:?} (use r--, rw-, r-x or rwx)")));
         }
-        py.allow_threads(|| {
+        py.detach(|| {
             let parts: Vec<(usize, usize)> = raw::regions(&self.handle)?
                 .into_iter()
                 .filter(|(_, _, p)| prot.is_none_or(|want| want == p.as_str()))

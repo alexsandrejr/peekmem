@@ -55,11 +55,11 @@ Exemplo completo, com leitura de memória e um alvo incluso:
 | Decisão | Por quê |
 |---|---|
 | `read_pod<T>` genérico com buffer na stack | zero alocação no heap por leitura |
-| `PyBytes::new_bound_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
+| `PyBytes::new_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
 | `read_vec3` / `read_mat4` em uma leitura | 1 syscall em vez de 3 ou 16 |
 | AOB scan: lê a região inteira de uma vez | 1 syscall em vez de N |
 | AOB scan: âncora via `memchr` (SIMD) | pula a maior parte do buffer sem comparar |
-| AOB scan dentro de `py.allow_threads` | libera o GIL durante trabalho CPU-bound |
+| AOB scan dentro de `py.detach` | libera o GIL durante trabalho CPU-bound |
 | Cache de `module_base` | evita reenumerar módulos a cada chamada |
 | `lto = "fat"`, `codegen-units = 1` | otimização entre crates no release |
 
@@ -95,8 +95,7 @@ pip install peekmem
 ```
 
 Wheels prontas para Windows x64 e Linux x86_64 (Python 3.8+). Em outras
-plataformas o pip compila do fonte e precisa de Rust; no Python 3.14+, use
-`PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`.
+plataformas o pip compila do fonte e precisa de Rust 1.83+.
 
 ## Build
 

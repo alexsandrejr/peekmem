@@ -12,7 +12,8 @@ name = "peekmem"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = "0.22"
+# 0.30 largou o Python 3.8
+pyo3 = "0.29"
 # busca de byte-ancora acelerada por SIMD, usada no AOB scan
 memchr = "2"
 
