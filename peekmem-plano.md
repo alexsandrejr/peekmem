@@ -1,0 +1,202 @@
+# peekmem — plano e referência do projeto
+
+> **Nome oficial:** `peekmem` (alias de uso: `pk`) — livre no PyPI e no
+> crates.io (verificado em 2026-12-02).
+>
+> Port parcial e modernizado do [pyMeow](https://github.com/qb-0/pyMeow)
+> (Nim → Rust), focado no módulo de memória, exposto ao Python via PyO3.
+>
+> **Contexto de uso:** as técnicas aqui (ler/escrever memória de processo, AOB
+> scan) são systems programming de uso geral — debuggers, trainers de
+> single-player, engenharia reversa, estudo. Em multiplayer online viola ToS e
+> dá ban. O projeto é tratado como ferramenta de aprendizado/RE.
+
+---
+
+## 1. Escopo
+
+**Portar** (onde está o valor): o módulo de memória.
+
+**Não portar:** a parte de desenho/overlay. O Raylib já tem binding bom em Rust
+(`raylib-rs`), então reaproveitar em vez de reescrever.
+
+---
+
+## 2. Decisões já fechadas (não reabrir)
+
+### Nomenclatura (2026-12-02)
+
+Idioma: **API e mensagens de erro em inglês**; comentários do código Rust em
+português.
+
+| Decisão | Escolhido | Descartado |
+|---|---|---|
+| Sufixo de tipo | `read_f32`, `read_i32`, `read_u8` | `read_float`/`read_int` (ambíguo no tamanho), aliases duplos |
+| Verbos | `read_` / `write_` | `peek_`/`poke_` (menos óbvio p/ quem não conhece) |
+| Pattern scan | `aob_scan` / `aob_scan_all` | `pattern_scan`, `scan` |
+
+Racional: sufixo técnico não deixa dúvida de quantos bytes são lidos;
+`read`/`write` é imediato pra qualquer dev; "AOB" é o termo que quem vem de
+Cheat Engine / cena de RE já reconhece.
+
+### Arquitetura
+
+Camadas, de baixo pra cima. O resto da lib **só conversa com `raw.rs`**, então
+tudo acima é cross-platform de graça.
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `src/raw.rs` | FFI por plataforma. Dois módulos (`win`/`unix`) expõem a **mesma** API: `open`, `read`, `write`, `pid_by_name`, `module_range`, `read_batch`, `regions` |
+| `src/process.rs` | `#[pyclass] Process` + métodos tipados (wrappers finos sobre `read_pod`/`write_pod`) |
+| `src/scan.rs` | AOB/pattern scan com SIMD (`Pattern::parse`, `find`, `find_all`) |
+| `src/error.rs` | exceção `peekmem.MemoryError`, helpers `err_at`/`err_partial`/`err_msg` |
+| `src/lib.rs` | `#[pymodule]`, funções de nível de módulo |
+| `peekmem.pyi` | type stubs → autocomplete e type-check no editor |
+| `tests/` | teste funcional ponta a ponta contra processo vivo |
+
+APIs usadas por plataforma:
+
+| | API |
+|---|---|
+| Windows | `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`, `VirtualQueryEx`, ToolHelp32 (`windows-sys`) |
+| Linux | `process_vm_readv`, `process_vm_writev`, `/proc/<pid>/maps` (`libc`) |
+
+---
+
+## 3. API implementada
+
+```python
+import peekmem as pk
+
+proc = pk.Process(1234)                  # por PID
+proc = pk.Process.from_name("game.exe")  # por nome
+proc = pk.open_process("game.exe")       # atalho
+pk.pid_by_name("game.exe")               # -> int | None
+
+base = proc.module_base("client.dll")    # com cache
+proc.clear_module_cache()
+
+# leitura tipada
+proc.read_i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bool/ptr(addr)
+proc.read_bytes(addr, size)
+proc.read_batch([a1, a2, ...], size)   # -> list[bytes]
+proc.read_batch_f32([a1, a2, ...])     # -> list[float]
+proc.read_vec3(addr)      # (f32, f32, f32) — 1 syscall
+proc.read_mat4(addr)      # 16 floats      — 1 syscall
+proc.read_string(addr, max=64)
+proc.read_ptr_chain(base, [0x18, 0x40, 0x8])
+
+# escrita
+proc.write_i8/u8/.../f64/bool(addr, valor)
+proc.write_bytes(addr, b"...")
+proc.write_vec3(addr, (x, y, z))
+
+# scan
+proc.aob_scan("48 8B 05 ?? ?? ?? ??", start, size)   # -> int | None
+proc.aob_scan_all("48 8B 05", start, size)           # -> list[int]
+proc.aob_scan_module("client.dll", "48 8B 05")       # -> int | None
+
+# regioes legiveis
+proc.regions()            # -> list[(inicio, tamanho, "rwx")]
+```
+
+Semântica do `read_ptr_chain`: segue todos os offsets **menos o último**, que é
+somado ao endereço final. Levanta erro se encontrar ponteiro nulo no caminho.
+
+Erros **nunca** são silenciosos: toda falha vira `peekmem.MemoryError` com
+endereço em hex e causa.
+
+---
+
+## 4. Decisões de performance já no código
+
+| Decisão | Por quê |
+|---|---|
+| `read_pod<T>` genérico com buffer na stack | zero alocação no heap por leitura |
+| `PyBytes::new_bound_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
+| `read_vec3`/`read_mat4` numa leitura | 1 syscall em vez de 3 ou 16 (**medido 2,92x**) |
+| AOB scan lê a região inteira de uma vez | 1 syscall em vez de N |
+| AOB scan com âncora via `memchr` (SIMD) | pula a maior parte do buffer sem comparar |
+| AOB scan dentro de `py.allow_threads` | libera o GIL durante trabalho CPU-bound |
+| Cache de `module_base` (`Mutex<HashMap>`) | evita reenumerar módulos a cada chamada |
+| `lto = "fat"`, `codegen-units = 1` | otimização entre crates no release |
+| `extension-module` como feature opcional | permite `cargo test --no-default-features` sem erro de linker |
+
+---
+
+## 5. Roadmap (em ordem de impacto)
+
+### 5.1 Compilar e testar no Windows — FEITO (2026-12-02)
+Compilou sem alteração no FFI e passou 23/23 em `tests/run_test.py`
+(rustc 1.99.1 MSVC, Python 3.12.10).
+
+### 5.2 Batch de leitura — FEITO (2026-12-02)
+`read_batch(addresses, size) -> list[bytes]` e `read_batch_f32(addresses) ->
+list[float]`. Resultado na ordem pedida; se qualquer endereço falhar, levanta
+`MemoryError` com o endereço exato.
+
+- **Linux:** `process_vm_readv`, uma syscall a cada 1024 endereços.
+- **Windows:** ordena e agrupa endereços com buraco de até 4095 bytes
+  (`MAX_GAP`), em grupos de até 64 KB (`MAX_SPAN`). `MAX_GAP` tem que ficar
+  abaixo de uma página: assim o grupo nunca toca uma página que ninguém pediu.
+
+Medido no Windows (`read_batch_f32` contra loop de `read_f32`):
+
+| Endereços | Ganho |
+|---|---|
+| 100 seguidos | 23x |
+| 100 a cada 64 B | 19x |
+| 100 a cada 512 B | 13x |
+| 38 a cada 2 KB | 4,0x |
+| 13 a cada 6 KB (não agrupa) | 1,5x |
+| 1 só | 0,7x (use `read_f32`) |
+
+### 5.3 Enumeração de regiões — FEITO (2026-12-02)
+`regions() -> list[(inicio, tamanho, "rwx")]` (só as legíveis, sem guard pages)
+e `aob_scan_module(modulo, padrao) -> int | None`.
+
+- **Windows:** `VirtualQueryEx` em loop. **Linux:** `/proc/<pid>/maps`.
+- O scan junta regiões coladas e lê em blocos de 4 MB com sobreposição, então
+  um match na fronteira não se perde e a memória usada é limitada.
+- No Linux a faixa do módulo são os mapeamentos com o mesmo path; o `.bss`
+  (anônimo) fica de fora.
+
+### 5.4 Integração opcional com `raylib-rs` (overlay)  ← PRÓXIMO PASSO
+Só depois que o módulo de memória estiver sólido.
+
+---
+
+## 6. Validação funcional (2026-12-02, Linux)
+
+Build real com maturin + teste ponta a ponta contra processo vivo:
+**23/23 passaram** (`tests/run_test.py`). A escrita foi confirmada **do lado do
+alvo** — o processo-alvo reporta num arquivo o que ele mesmo vê no próprio
+float, não é só releitura pelo peekmem.
+
+### Dois bugs encontrados e corrigidos pelo teste
+
+1. **`module_base` no Linux nunca achava nada.** O parser de `/proc/<pid>/maps`
+   usava `let path = line.split_whitespace().nth(5)?;` dentro do loop. Linhas de
+   mapeamento anônimo têm só 5 campos, então o `?` retornava da **função
+   inteira** na primeira delas, abortando a busca antes de chegar no módulo.
+   Corrigido com `let Some(..) else { continue }`.
+
+2. **Mensagem enganosa em transferência parcial.** Quando a syscall move menos
+   bytes que o pedido sem setar `errno`, a mensagem saía como
+   `"Success (os error 0)"`. Agora existe `err_partial`, que reporta
+   `"partial at 0x...: 2174976 of 67108864 bytes"` — e esse número é acionável,
+   dá pra usar pra dimensionar o scan.
+
+### Números medidos (release, Linux)
+
+| Operação | Throughput |
+|---|---|
+| `read_f32` | ~2,55 M ops/s (0,39 µs/op) |
+| `read_vec3` | ~2,42 M ops/s |
+| `read_bytes(9)` | ~2,46 M ops/s |
+| `read_ptr_chain` (3 saltos) | ~1,26 M ops/s |
+| `aob_scan` | ~1,33 GB/s (inclui a syscall de leitura) |
+
+`read_vec3` medido **2,92x mais rápido** que 3x `read_f32` — confirma que
+agrupar leitura numa syscall é o ganho principal, e é por isso que o batch de
+leitura (5.2) é a prioridade.

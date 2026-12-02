@@ -1,0 +1,141 @@
+import json, os, subprocess, sys, tempfile, time
+import peekmem as pk
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TMP = tempfile.gettempdir()
+INFO, STATUS = os.path.join(TMP, "pm_info.json"), os.path.join(TMP, "pm_status.txt")
+# modulo que com certeza esta carregado no processo-alvo
+MODULE = "python.exe" if os.name == "nt" else "libc.so.6"
+for f in (INFO, STATUS):
+    if os.path.exists(f): os.remove(f)
+
+proc = subprocess.Popen([sys.executable, os.path.join(HERE, "target_proc.py"), INFO, STATUS])
+for _ in range(100):
+    if os.path.exists(INFO) and os.path.getsize(INFO) > 0: break
+    time.sleep(0.05)
+time.sleep(0.2)
+a = json.load(open(INFO))
+
+ok = fail = 0
+def check(name, got, want):
+    global ok, fail
+    good = got == want
+    ok, fail = ok + good, fail + (not good)
+    print(f"  {'PASS' if good else 'FAIL'}  {name:<22} got={got!r} want={want!r}")
+
+try:
+    p = pk.Process(a["pid"])
+    print(f"\nProcess aberto: {p!r}  (pid alvo {a['pid']})\n")
+
+    print("-- leitura tipada --")
+    check("read_f32",   round(p.read_f32(a["f32"]), 3), 123.456)
+    check("read_i32",   p.read_i32(a["i32"]), 1337)
+    check("read_u8",    p.read_u8(a["u8"]), 200)
+    check("read_bool",  p.read_bool(a["u8"]), True)
+    check("read_vec3",  tuple(round(x,1) for x in p.read_vec3(a["vec3"])), (1.5,-2.5,3.5))
+    check("read_string", p.read_string(a["text"], 32), "PEEKMEM_HELLO")
+    check("read_bytes", p.read_bytes(a["patt"]+1, 3), b"\x48\x8b\x05")
+
+    print("\n-- cadeia de ponteiros --")
+    addr = p.read_ptr_chain(a["chain"], [0, 0, 0])
+    check("read_ptr_chain", p.read_i32(addr), 4242)
+
+    print("\n-- aob_scan --")
+    hit = p.aob_scan("48 8B 05 ?? ?? ?? ??", a["patt"], 64)
+    check("aob_scan (offset)", None if hit is None else hit - a["patt"], 1)
+    check("aob_scan ausente", p.aob_scan("DE AD C0 DE FA CE", a["patt"], 64), None)
+    multi = p.aob_scan_all("48 8B 05", a["patt"], 64)
+    check("aob_scan_all", len(multi) >= 1, True)
+
+    print("\n-- batch --")
+    mixed = [a["i32"], a["f32"], a["i32"]]  # fora de ordem e com repetido
+    check("read_batch ordem", p.read_batch(mixed, 4), [p.read_bytes(x, 4) for x in mixed])
+    check("read_batch sobrepoe", p.read_batch([a["patt"]+2, a["patt"]], 3), [b"\x8b\x05\xde", b"\x00\x48\x8b"])
+    idx = list(range(0, 20000, 3))[::-1]
+    check("batch_f32 denso", p.read_batch_f32([a["arr"]+4*i for i in idx]) == [float(i) for i in idx], True)
+    idx = list(range(0, 20000, 1500))  # buracos grandes: nao agrupa no Windows
+    check("batch_f32 esparso", p.read_batch_f32([a["arr"]+4*i for i in idx]) == [float(i) for i in idx], True)
+    check("read_batch vazio", p.read_batch([], 4), [])
+    check("read_batch size 0", p.read_batch([a["i32"]], 0), [b""])
+
+    print("\n-- modulo --")
+    base = p.module_base(MODULE)
+    check("module_base > 0", base > 0, True)
+    check("module_base cache", p.module_base(MODULE), base)
+
+    print("\n-- regioes / scan de modulo --")
+    regs = p.regions()
+    inside = [r for r in regs if r[0] <= a["f32"] < r[0] + r[1]]
+    check("regiao do f32", [r[2] for r in inside], ["rw-"])
+    check("regioes ordenadas", regs == sorted(regs), True)
+    check("base do modulo legivel", any(r[0] == base for r in regs), True)
+    def legivel(r):
+        try:
+            p.read_bytes(r[0], 1); return True
+        except pk.MemoryError:
+            return False
+    mod = []  # regioes coladas a partir da base do modulo
+    end = base
+    for r in regs:
+        if r[0] == end:
+            mod.append(r); end += r[1]
+    check("modulo com 2+ regioes", len(mod) >= 2, True)
+    check("regioes legiveis", all(legivel(r) for r in mod), True)
+    hexa = lambda b: " ".join(f"{x:02X}" for x in b)
+    magic = p.read_bytes(base, 16)
+    check("scan modulo: base", p.aob_scan_module(MODULE, hexa(magic)), base)
+    # bytes a cavalo na fronteira entre duas regioes do modulo
+    want = None
+    for r in mod[1:]:
+        b = p.read_bytes(r[0] - 16, 32)
+        if any(b[:16]) and any(b[16:]):
+            want, pat = r[0] - 16, b; break
+    if want is None:  # fronteiras so com padding: usa 32 bytes da ultima regiao
+        want = mod[-1][0] ; pat = p.read_bytes(want, 32)
+    hit = p.aob_scan_module(MODULE, hexa(pat))
+    check("scan modulo: adiante", hit is not None and hit <= want and p.read_bytes(hit, 32) == pat, True)
+    check("scan modulo: ausente", p.aob_scan_module(MODULE, hexa(os.urandom(24))), None)
+
+    print("\n-- escrita (o alvo precisa VER a mudanca) --")
+    p.write_f32(a["f32"], 999.5)
+    check("write_f32 relido", round(p.read_f32(a["f32"]), 3), 999.5)
+    time.sleep(0.4)
+    check("alvo confirma", open(STATUS).read(), "999.5")
+
+    p.write_i32(a["i32"], -5)
+    check("write_i32", p.read_i32(a["i32"]), -5)
+    p.write_vec3(a["vec3"], (9.0, 8.0, 7.0))
+    check("write_vec3", tuple(round(x,1) for x in p.read_vec3(a["vec3"])), (9.0,8.0,7.0))
+    p.write_bytes(a["patt"]+1, b"\xAA\xBB\xCC")
+    check("write_bytes", p.read_bytes(a["patt"]+1, 3), b"\xAA\xBB\xCC")
+
+    print("\n-- erros nao sao silenciosos --")
+    for name, fn in [("endereco invalido", lambda: p.read_i32(0x10)),
+                     ("read_string gigante", lambda: p.read_string(a["text"], 2**60)),
+                     ("read_string > isize", lambda: p.read_string(a["text"], 2**63)),
+                     ("aob_scan gigante",  lambda: p.aob_scan("90", a["patt"], 2**60)),
+                     ("aob_scan_all gigante", lambda: p.aob_scan_all("90", a["patt"], 2**60)),
+                     ("scan modulo ausente", lambda: p.aob_scan_module("nope.dll", "90")),
+                     ("batch c/ invalido", lambda: p.read_batch([a["i32"], 0x10, 0x20], 4)),
+                     ("batch fim do espaco", lambda: p.read_batch([2**64-2, 2**64-1], 4)),
+                     ("batch overflow",    lambda: p.read_batch([a["i32"]]*4, 2**62)),
+                     ("batch gigante",     lambda: p.read_batch([a["i32"]]*2, 2**60)),
+                     ("modulo inexistente", lambda: p.module_base("nope.dll")),
+                     ("padrao invalido",    lambda: p.aob_scan("ZZ", a["patt"], 64))]:
+        try:
+            fn(); check(name, "sem excecao", "MemoryError")
+        except pk.MemoryError as e:
+            check(name, type(e).__name__, "MemoryError")
+            print(f"        -> {e}")
+
+    try:
+        pk.Process(999999); check("pid inexistente", "sem excecao", "MemoryError")
+    except pk.MemoryError:
+        check("pid inexistente", "MemoryError", "MemoryError")
+
+    check("pid_by_name(None)", pk.pid_by_name("nao_existe_xyz"), None)
+finally:
+    proc.terminate(); proc.wait()
+
+print(f"\n{'='*52}\nRESULTADO: {ok} passaram, {fail} falharam\n{'='*52}")
+sys.exit(1 if fail else 0)

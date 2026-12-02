@@ -1,0 +1,21 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# maturin
+/target/wheels/
+
+# IDE
+.idea/
+.vscode/

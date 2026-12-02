@@ -1,0 +1,45 @@
+[package]
+name = "peekmem"
+version = "0.1.0"
+edition = "2021"
+description = "Fast external process memory library for Python, written in Rust"
+license = "MIT"
+repository = "https://github.com/alexsandrejr/peekmem"
+readme = "README.md"
+
+[lib]
+name = "peekmem"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = "0.22"
+# busca de byte-ancora acelerada por SIMD, usada no AOB scan
+memchr = "2"
+
+# `extension-module` fica opcional de proposito:
+#   - maturin liga essa feature (ver pyproject.toml) pro build real
+#   - `cargo test --no-default-features` desliga, senao o binario de teste
+#     nao acha os simbolos do CPython e falha no linker
+[features]
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Perfil de release agressivo: a lib existe pra ser rapida.
+[profile.release]
+opt-level = 3
+lto = "fat"          # otimizacao entre crates
+codegen-units = 1    # menos paralelismo no build, binario mais rapido
+panic = "abort"
+strip = true
