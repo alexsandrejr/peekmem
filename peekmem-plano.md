@@ -229,7 +229,7 @@ Teste: `tests/input_test.py` (precisa de desktop; move o cursor e toma o foco).
 Sem teste: jogo real, DPI diferente de 100%, vários monitores, botões trocados, alvo
 como administrador.
 
-### 5.6 Versão 0.7.0 — EM ANDAMENTO na branch `0.7.0` (2026-12-02)
+### 5.6 Versão 0.7.0 — FEITO (2026-12-02)
 - Sem `u8`/`i8` em array e batch: `read_bytes` e `read_batch(..., 1)` já cobrem.
 - `is_alive` usa `GetExitCodeProcess`: quem sai com o código 259 parece vivo. Esperar no
   handle evitaria isso, mas exigiria pedir `SYNCHRONIZE` ao abrir.

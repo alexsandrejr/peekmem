@@ -1,5 +1,5 @@
 ================================================================================
- peekmem 0.6.0 - guia rápido de todas as funções
+ peekmem 0.7.0 - guia rápido de todas as funções
 ================================================================================
 
  1. Comece por aqui
@@ -84,7 +84,7 @@ pk.world_to_screen(matrix, pos, width, height, layout="column")
     saírem no lugar errado, experimente o outro.
 
 pk.__version__
-    Versão instalada, por exemplo "0.6.0".
+    Versão instalada, por exemplo "0.7.0".
 
 
 ================================================================================
