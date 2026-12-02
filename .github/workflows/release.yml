@@ -1,0 +1,38 @@
+name: Release
+
+# Publica no PyPI por Trusted Publishing (sem token), so em tag de versao.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: A tag bate com Cargo.toml e pyproject.toml?
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -qxF "version = \"$v\"" Cargo.toml
+          grep -qxF "version = \"$v\"" pyproject.toml
+
+  # Mesma compilacao e mesmos testes da CI.
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -155,14 +155,16 @@ peekmem/
 
 ## Publicar
 
-Antes: aumente a versão em `Cargo.toml` e `pyproject.toml` (a 0.1.0 não pode ser
-reenviada). A wheel de Linux sai dos artefatos da CI.
+Sem token: o PyPI confia no `.github/workflows/release.yml` (Trusted Publishing,
+ambiente `pypi`). Para lançar:
 
-Wheel abi3 (uma só para Python 3.8+). O `RUSTFLAGS` tira do binário os caminhos
-da máquina que compila.
+1. Aumente a versão em `Cargo.toml` e `pyproject.toml`, rode `cargo check` (atualiza
+   o `Cargo.lock`) e envie para a `main`.
+2. Envie a tag da versão:
 
 ```powershell
-$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~"
-maturin build --release --sdist --out dist
-maturin upload dist/peekmem-0.1.0-cp38-abi3-win_amd64.whl dist/peekmem-0.1.0.tar.gz   # pede o token
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
+
+O workflow confere se a tag bate com a versão, compila, testa e só então publica.

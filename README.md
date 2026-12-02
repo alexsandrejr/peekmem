@@ -67,8 +67,9 @@ peekmem/
 pip install peekmem
 ```
 
-Wheel pronta para Windows x64 (Python 3.8+). No Linux o pip compila do fonte e
-precisa de Rust; no Python 3.14+, use `PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`.
+Wheels prontas para Windows x64 e Linux x86_64 (Python 3.8+). Em outras
+plataformas o pip compila do fonte e precisa de Rust; no Python 3.14+, use
+`PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1`.
 
 ## Build
 
