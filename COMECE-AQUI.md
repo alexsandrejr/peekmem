@@ -7,7 +7,10 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
-### Em publicação: 0.9.0 (entidades, sem os nomes antigos)
+### Publicado: 0.9.0 (entidades, sem os nomes antigos)
+
+Na `main` (`2cbf07b`) e no PyPI desde 02/12/2026. CI toda verde; wheel do PyPI em venv limpo:
+memória 201/201, entrada 148/148 (sem SKIP), overlay 50/50.
 
 Ler e escrever uma entidade inteira (vida, nome, posição...) numa chamada: `pk.Struct`,
 `read_struct`, `read_structs`, `read_struct_array`, `walk` (lista ligada) e `write_struct`.
@@ -82,7 +85,7 @@ funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
 
-**Publicado:** 0.8.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.9.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml`, a cada push: testes Rust, wheel de Windows, memória em
