@@ -7,23 +7,23 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
-### Em andamento: 0.8.0 (nomes revistos)
+### Publicado: 0.8.0 (nomes revistos)
 
-**Na branch `nomes`**, que parte da `main` (`6101892`). O usuário pediu nomes intuitivos, sem
+Na `main` (`13b19f4`) e no PyPI desde 02/12/2026. O usuário pediu nomes intuitivos, sem
 abreviar e sem perder velocidade: `read_int32`/`read_float32` (como no numpy), `read_array`
 e `read_many` com o tipo em texto, `scan`/`scan_all`, `follow`, `pk.Process("x.exe")`,
 `alvo.mouse.click`/`alvo.keyboard.press`, `pk.mouse`/`pk.keyboard`, `ov.frames()`,
 `MemoryAccessError`. Os nomes antigos funcionam até a 0.9.0, com `DeprecationWarning`.
 Decisões na seção 2 e na 5.7 do plano; tabela de nomes antigos no fim do `CHEATSHEET.md`.
 
-Testado nesta máquina (wheel release em venv limpo): memória 212/212, entrada 162/162 (sem
-SKIP), overlay 50/50, Rust 9, clippy limpo; leitura de `int32` em ~0,5 µs, igual à 0.7.0.
-Falta, com o ok do usuário: commit/push da branch e CI, versão 0.8.0 nos três arquivos,
-`main`, tag e release.
+CI toda verde (memória nos Pythons 3.8, 3.12, 3.13 e 3.14). Wheel do PyPI em venv limpo nesta
+máquina: memória 212/212, entrada 162/162 (sem SKIP), overlay 50/50. Leitura de `int32` em
+~0,5 µs, igual à 0.7.0. Na 0.9.0: tirar os nomes antigos (marcados "saem na 0.9.0" no código).
+Ainda não testado: jogo real e `world_to_screen` com a matriz de um jogo.
 
 ### Publicado: 0.7.0 (memória e novas funções de `Input`)
 
-Na `main` (`3b6a4d8`) e no PyPI desde 02/12/2026. API no `CHEATSHEET.md`, decisões na seção
+Na `main` (`3b6a4d8`) e no PyPI desde 02/12/2026. Decisões na seção
 5.6 do plano. CI toda verde; wheel do PyPI em venv limpo nesta máquina: memória 127/127,
 entrada 134/134, overlay 47/47. Não testado: jogo real e `world_to_screen` com a matriz de
 um jogo.
@@ -69,12 +69,12 @@ As wheels 0.1.0 em `target/wheels/` e `dist/` são antigas.
 
 ### Já pronto e publicado
 
-**Estado:** núcleo completo e validado ponta a ponta no Windows — 127/127 testes
+**Estado:** núcleo completo e validado ponta a ponta no Windows — 212/212 testes
 funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
 
-**Publicado:** 0.7.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
+**Publicado:** 0.8.0 no PyPI (02/12/2026), https://pypi.org/project/peekmem/.
 Código em https://github.com/alexsandrejr/peekmem.
 
 **CI:** `.github/workflows/ci.yml`, a cada push: testes Rust, wheel de Windows, memória em
@@ -206,8 +206,6 @@ peekmem/
 ├── pyproject.toml      <- build via maturin
 ├── peekmem.pyi         <- type stubs (autocomplete no editor)
 ├── CHEATSHEET.md       <- lista de todas as funções
-├── cheatsheet.txt      <- só um link (a página da 0.7.0 no PyPI aponta para ele);
-│                          apagar depois que a próxima versão sair
 ├── .vscode/settings.json
 ├── src/
 │   ├── lib.rs          <- #[pymodule], funções de módulo

@@ -1,1 +1,0 @@
-A lista de funções mudou para https://github.com/alexsandrejr/peekmem/blob/main/CHEATSHEET.md
