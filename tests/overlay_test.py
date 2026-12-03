@@ -225,6 +225,15 @@ try:
     u.GetClientRect(tgt, ctypes.byref(rc))
     check("segue o tamanho", ov.size, (rc.right, rc.bottom))
     check("pixel apos resize", hex(pixel(80, 80)), hex(0xFF0000))
+    n = 0
+    for f in ov.frames():  # o quadro em que sai do for nao e desenhado
+        n += 1
+        if n == 1: check("frames() devolve o overlay", f is ov, True)
+        f.rect(50, 50, 60, 60, 0x00FF00FF, fill=True)
+        if n == 5: break
+    del f  # a variavel do for tambem segura o overlay
+    time.sleep(0.2)
+    check("frames() desenha", hex(pixel(80, 80)), hex(0x00FF00))
     u.ShowWindow(tgt, 6); time.sleep(0.5)
     check("minimizado: begin True", frames(3), True)
     check("minimizado: escondido", bool(u.IsWindowVisible(hov)), False)
@@ -232,6 +241,7 @@ try:
     check("restaurado: visivel", bool(u.IsWindowVisible(hov)), True)
     proc.terminate(); proc.wait(); time.sleep(0.3)
     check("alvo fechou: begin False", ov.begin(), False)
+    check("alvo fechou: frames() vazio", list(ov.frames()), [])
     del ov
     check("janela destruida", u.FindWindowW("peekmem_overlay", None), None)
     try:

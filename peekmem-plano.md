@@ -23,20 +23,24 @@
 
 ## 2. Decisões já fechadas (não reabrir)
 
-### Nomenclatura (2026-12-02)
+### Nomenclatura (revista pelo usuário na 0.8.0, 2026-12-02)
 
 Idioma: **API e mensagens de erro em inglês**; comentários do código Rust em
-português.
+português. Regra da 0.8.0: nomes por extenso, que se entendem ao bater o olho.
 
 | Decisão | Escolhido | Descartado |
 |---|---|---|
-| Sufixo de tipo | `read_f32`, `read_i32`, `read_u8` | `read_float`/`read_int` (ambíguo no tamanho), aliases duplos |
+| Tipo no nome | `read_int32`, `read_uint8`, `read_float32` (como no numpy) | `read_i32` (abreviado), `read_int`/`read_float` (sem tamanho), aliases duplos |
 | Verbos | `read_` / `write_` | `peek_`/`poke_` (menos óbvio p/ quem não conhece) |
-| Pattern scan | `aob_scan` / `aob_scan_all` | `pattern_scan`, `scan` |
+| Pattern scan | `scan` / `scan_all`, lugar como parâmetro | 6 métodos `aob_scan*` |
+| Vários tipos | `read_array(addr, "int32", n)`, `read_many(addrs, "float32")` | um método por tipo |
+| Entrada | `alvo.mouse.click`, `alvo.keyboard.press`; `pk.mouse`/`pk.keyboard` sem alvo | tudo solto em `Input` com prefixo `mouse_`/`key_` |
+| Abrir | `pk.Process("x.exe")` ou `pk.Process(pid)` | `from_name`, `open_process` |
+| Compostos | `read_vector3`, `read_matrix4` | `read_vec3`, `read_mat4` |
 
-Racional: sufixo técnico não deixa dúvida de quantos bytes são lidos;
-`read`/`write` é imediato pra qualquer dev; "AOB" é o termo que quem vem de
-Cheat Engine / cena de RE já reconhece.
+Racional: o tamanho continua no nome (ler com o tamanho errado não dá erro, só um
+número sem sentido), mas sem abreviação; `read`/`write` é imediato pra qualquer dev.
+Os nomes antigos funcionam até a 0.9.0, com `DeprecationWarning`.
 
 ### Arquitetura
 
@@ -49,9 +53,9 @@ e entrada usam o crate `windows` direto.
 | `src/process.rs` | `#[pyclass] Process` + métodos tipados (wrappers finos sobre `read_pod`/`write_pod`) |
 | `src/scan.rs` | AOB/pattern scan com SIMD (`Pattern::parse`, `find`, `find_all`) |
 | `src/overlay.rs` | `#[pyclass] Overlay` (seção 5.4) |
-| `src/input.rs` | `#[pyclass] Input`, `key_pressed`, `mouse_pos`, `list_windows` (seção 5.5) |
+| `src/input.rs` | `#[pyclass] Input`, `Mouse`, `Keyboard`, `pk.mouse`/`pk.keyboard`, `list_windows` (seções 5.5 e 5.7) |
 | `src/window.rs` | encontrar janelas e DPI, usado por `overlay.rs` e `input.rs` |
-| `src/error.rs` | exceção `peekmem.MemoryError`, helpers `err_at`/`err_partial`/`err_msg` |
+| `src/error.rs` | exceção `peekmem.MemoryAccessError`, helpers `err_at`/`err_partial`/`err_msg`, `deprecated` |
 | `src/lib.rs` | `#[pymodule]`, funções de nível de módulo |
 | `peekmem.pyi` | type stubs → autocomplete e type-check no editor |
 | `tests/` | teste funcional ponta a ponta contra processo vivo |
@@ -66,62 +70,52 @@ APIs usadas por plataforma:
 
 ## 3. API implementada
 
+Lista completa no `CHEATSHEET.md`. Resumo da 0.8.0:
+
 ```python
 import peekmem as pk
 
-proc = pk.Process(1234)                  # por PID
-proc = pk.Process.from_name("game.exe")  # por nome
-proc = pk.open_process("game.exe")       # atalho
+proc = pk.Process("game.exe")            # ou pk.Process(1234)
 pk.pid_by_name("game.exe")               # -> int | None
 
 base = proc.module_base("client.dll")    # com cache
 proc.clear_module_cache()
 
-# leitura tipada
-proc.read_i8/u8/i16/u16/i32/u32/i64/u64/f32/f64/bool/ptr(addr)
-proc.read_bytes(addr, size)
-proc.read_batch([a1, a2, ...], size)   # -> list[bytes]
-proc.read_batch_f32([a1, a2, ...])     # -> list[float]
-proc.read_vec3(addr)      # (f32, f32, f32) — 1 syscall
-proc.read_mat4(addr)      # 16 floats      — 1 syscall
-proc.read_string(addr, max=64)
-proc.read_ptr_chain(base, [0x18, 0x40, 0x8])
+# numeros: int8 uint8 int16 uint16 int32 uint32 int64 uint64 float32 float64
+proc.read_int32(addr); proc.write_int32(addr, value)
+proc.read_bool(addr); proc.read_pointer(addr); proc.read_pointer32(addr)
+proc.read_bytes(addr, size); proc.write_bytes(addr, b"...")
+proc.read_array(addr, "float32", n)          # n seguidos, 1 syscall
+proc.read_many([a1, a2], "float32")          # um de cada endereco
+proc.read_many([a1, a2], "bytes", size)      # -> list[bytes]
+proc.write_many([(addr, b"..."), ...])       # nao atomico
+proc.read_vector3(addr); proc.write_vector3(addr, (x, y, z)); proc.read_matrix4(addr)
+proc.read_string(addr, max_len=64, encoding="utf-8")   # ou "utf-16"
+proc.write_string(addr, "texto", nul=True, encoding="utf-8")
+proc.follow(base, [0x18, 0x40, 0x8]); proc.follow32(base, [..])
 
-# escrita
-proc.write_i8/u8/.../f64/bool(addr, valor)
-proc.write_bytes(addr, b"...")
-proc.write_vec3(addr, (x, y, z))
+# scan: modulo, faixa ou memoria toda (com prot)
+proc.scan(pattern, "client.dll"); proc.scan(pattern, start=a, size=n); proc.scan(pattern, prot="rw-")
+proc.scan_all(...)                           # -> list[int], ate 1 milhao
 
-# scan
-proc.aob_scan("48 8B 05 ?? ?? ?? ??", start, size)   # -> int | None
-proc.aob_scan_all("48 8B 05", start, size)           # -> list[int]
-proc.aob_scan_module("client.dll", "48 8B 05")       # -> int | None
-proc.aob_scan_regions("48 8B 05", "rw-")             # -> int | None (processo inteiro)
-proc.aob_scan_module_all(...) / aob_scan_regions_all(...)   # -> list[int], ate 1 milhao
+proc.modules(); proc.regions(); pk.list_processes()
+proc.is_alive / proc.is_64bit / proc.path
+proc.protect(addr, size, "rwx"); proc.alloc(size, "rw-"); proc.free(addr)
+pk.world_to_screen(matrix4, pos, w, h, "column"|"row")  # -> (x, y) | None
 
-proc.write_batch([(addr, b"..."), ...])              # nao atomico
-proc.write_string(addr, "texto", nul=True)
-proc.list_modules()       # -> list[(nome, base, tamanho)]
-pk.list_processes()       # -> list[(pid, nome)]
+# overlay
+for _ in ov.frames(): ov.rect(...)           # ou begin() / end()
 
-# 0.7.0
-proc.is_alive / proc.is_64bit / proc.path            # propriedades
-proc.read_ptr32(addr); proc.read_ptr_chain32(base, [..])   # alvo de 32 bits
-proc.read_array_i16/u16/i32/u32/i64/u64/f32/f64(addr, n)
-proc.read_batch_i16/u16/i32/u32/i64/u64/f32/f64([a1, a2])
-proc.read_wstring(addr, max=64); proc.write_wstring(addr, "texto", nul=True)
-proc.protect(addr, size, "rwx")                      # -> protecao anterior
-proc.alloc(size, "rw-"); proc.free(addr)
-pk.world_to_screen(mat4, pos, w, h, "column"|"row")  # -> (x, y) | None
-
-# regioes legiveis
-proc.regions()            # -> list[(inicio, tamanho, "rwx")]
+# teclado e mouse
+jogo = pk.Input("Titulo")
+jogo.keyboard.press("f1"); jogo.mouse.click(10, 20)
+pk.keyboard.wait("f8"); pk.mouse.position
 ```
 
-Semântica do `read_ptr_chain`: segue todos os offsets **menos o último**, que é
+Semântica do `follow`: segue todos os offsets **menos o último**, que é
 somado ao endereço final. Levanta erro se encontrar ponteiro nulo no caminho.
 
-Erros **nunca** são silenciosos: toda falha vira `peekmem.MemoryError` com
+Erros **nunca** são silenciosos: toda falha vira `peekmem.MemoryAccessError` com
 endereço em hex e causa.
 
 ---
@@ -240,6 +234,26 @@ como administrador.
   outra thread com o mesmo `Input` pode entrar entre eles.
 - `wait_key` e `stop` só contam um apertar novo, e pegam toque rápido pelo bit baixo do
   `GetAsyncKeyState`. `stop` é conferido entre repetições, não no meio de um passo.
+
+### 5.7 Nomes revistos, 0.8.0 (2026-12-02)
+
+Pedido do usuário: nomes intuitivos, sem abreviar, sem perder velocidade. Decisões na
+seção 2 (Nomenclatura). Detalhes:
+- Tudo em Rust, sem camada Python: `Mouse` e `Keyboard` guardam o mesmo `Arc<Shared>`
+  do `Input` (sem ciclo de referência). Medido: leitura de `int32` em ~0,5 µs, igual à 0.7.0.
+- Nomes antigos chamam o mesmo código depois de `PyErr::warn(DeprecationWarning)`. O aviso
+  aponta para a linha de quem chamou, então aparece quando a chamada está no `__main__`.
+- `pk.MemoryError` vem por `__getattr__` do módulo (PEP 562), para avisar também.
+- `read_string(max=...)` ainda é aceito, mas fica fora da assinatura que o `help()` mostra.
+- `mouse.position` é relativo à área cliente do alvo (`pk.mouse.position`, da tela), igual às
+  coordenadas de `click`. `mouse.is_pressed`/`wait` e `keyboard.is_pressed`/`wait` leem o
+  dispositivo real, com ou sem alvo.
+- Passos de `sequence`/`repeat`: `("mouse.click", 10, 20)` ou uma função sem parâmetros. Os
+  nomes antigos de passo (`"click"`) avisam e são traduzidos; `("drag", x1, y1, x2, y2)`
+  vira `drag((x1, y1), (x2, y2))`. O `method` da sequência não entra nas funções.
+- `ov.frames()` devolve o próprio overlay a cada volta; o quadro em que se sai com `break`
+  não é desenhado. `begin`/`end` continuam, sem aviso.
+- `read_many`/`read_array` sempre devolvem lista (com `uint8` também, não `bytes`).
 
 ---
 

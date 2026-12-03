@@ -12,37 +12,36 @@ focado no módulo de memória, com um overlay próprio em Direct2D. Só Windows.
 ```python
 import peekmem as pk
 
-proc = pk.Process.from_name("game.exe")
+proc = pk.Process("game.exe")              # ou pk.Process(pid)
 base = proc.module_base("client.dll")
 
-hp = proc.read_f32(base + 0x10)
-proc.write_f32(base + 0x10, 100.0)
+hp = proc.read_float32(base + 0x10)
+proc.write_float32(base + 0x10, 100.0)
 
-pos = proc.read_vec3(base + 0x20)          # 1 syscall para os 3 floats
-hps = proc.read_batch_f32([base + 0x10, base + 0x90])  # agrupa syscalls
-addr = proc.read_ptr_chain(base, [0x18, 0x40, 0x8])
+pos = proc.read_vector3(base + 0x20)       # 1 syscall para os 3 floats
+hps = proc.read_many([base + 0x10, base + 0x90], "float32")  # agrupa syscalls
+addr = proc.follow(base, [0x18, 0x40, 0x8])  # cadeia de ponteiros
 
-hit = proc.aob_scan("48 8B 05 ?? ?? ?? ??", base, 0x100000)
-hit = proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")  # modulo inteiro
-hit = proc.aob_scan_regions("88 77 66 55", "rw-")                 # processo inteiro, so dados
-hits = proc.aob_scan_regions_all("88 77 66 55", "rw-")            # todos os matches
+hit = proc.scan("48 8B 05 ?? ?? ?? ??", "client.dll")              # modulo inteiro
+hit = proc.scan("48 8B 05 ?? ?? ?? ??", start=base, size=0x100000) # um trecho
+hits = proc.scan_all("88 77 66 55", prot="rw-")                     # processo inteiro, so dados
 
-proc.write_batch([(base + 0x10, b"\x01\x02"), (base + 0x40, b"\xff")])
+proc.write_many([(base + 0x10, b""), (base + 0x40, b"ÿ")])
 proc.write_string(base + 0x80, "novo nome")
 
-proc.read_array_i32(base + 0x100, 50)      # 50 numeros seguidos, 1 syscall
-proc.read_wstring(base + 0x200)            # texto UTF-16
-proc.read_ptr_chain32(base, [0x18, 0x8])   # alvo de 32 bits (proc.is_64bit)
+proc.read_array(base + 0x100, "int32", 50)       # 50 numeros seguidos, 1 syscall
+proc.read_string(base + 0x200, encoding="utf-16")  # texto UTF-16
+proc.follow32(base, [0x18, 0x8])                # alvo de 32 bits (proc.is_64bit)
 
 old = proc.protect(base, 16, "rwx")        # muda a protecao e devolve a anterior
 mem = proc.alloc(4096); proc.free(mem)
 
-# posicao 3D -> pixel do overlay (None = atras da camera)
-pk.world_to_screen(proc.read_mat4(base + 0x300), pos, *ov.size)
+# posicao 3D -> pixel, com a matriz da camera
+pk.world_to_screen(proc.read_matrix4(base + 0x300), pos, *ov.size)
 
 proc.is_alive, proc.path
 pk.list_processes()    # [(pid, nome), ...]
-proc.list_modules()    # [(nome, base, tamanho), ...]
+proc.modules()         # [(nome, base, tamanho), ...]
 ```
 
 ## Overlay
@@ -54,13 +53,12 @@ aparece na barra de tarefas nem no Alt+Tab, não recebe foco, e o clique atraves
 ov = pk.Overlay("Nome da janela")        # ou pk.Overlay(proc.pid)
 icon = ov.load_image("icone.png")        # carregue uma vez, fora do laço
 
-while ov.begin():                        # False quando o alvo fecha
+for _ in ov.frames():                    # para quando o alvo fecha
     ov.rect(100, 100, 50, 80, 0xFF0000FF, thickness=2)   # cores em 0xRRGGBBAA
     ov.circle(125, 90, 8, 0xFF0000FF, fill=True)
     ov.line(0, 0, 200, 200, 0x00FF00FF)
     ov.text(100, 185, "HP 100", size=14, font="Consolas")
-    ov.image(icon, 160, 100, 32, 32, opacity=0.8)
-    ov.end()                             # envia o quadro e espera o vsync
+    ov.image(icon, 160, 100, 32, 32, opacity=0.8)  # o quadro sai na volta seguinte
 ```
 
 `ov.text_size(texto, size, font)` devolve `(largura, altura)`, útil para centralizar.
@@ -87,34 +85,36 @@ Cada janela aceita um tipo de entrada, então o método é sua escolha, por padr
 | `cursor` | `SetCursorPos` para mover, o resto como `send` | não | janela que ignora o movimento do `send` |
 
 ```python
-inp = pk.Input("Nome da janela")         # ou pk.Input(pid), pk.Input(hwnd=...)
+jogo = pk.Input("Nome da janela")        # ou pk.Input(pid), pk.Input(hwnd=...)
 
-inp.press("f1")
-inp.press("ctrl+shift+a", hold=0.06)
-inp.press("w", method="scan")            # so esta chamada por outro metodo
-inp.write("Olá, 世界")                    # tambem mode="keys", "replace", "settext"
-inp.key_down("right"); inp.key_up("right")
+jogo.keyboard.press("f1")
+jogo.keyboard.press("ctrl+shift+a", hold_time=0.06)
+jogo.keyboard.press("w", method="scan")   # so esta chamada por outro metodo
+jogo.keyboard.write("Olá, 世界")           # tambem mode="keys", "replace", "settext"
+jogo.keyboard.down("right"); jogo.keyboard.up("right")
 
-inp.click(400, 300)                      # pixels da area cliente da janela
-inp.click(400, 300, "right", count=2)
-inp.drag(100, 100, 400, 300, duration=0.3)
-inp.scroll(-3, 400, 300)
-inp.move_rel(50, 0)                      # mouse real, relativo (camera)
+jogo.mouse.click(400, 300)               # pixels da area cliente da janela
+jogo.mouse.click(400, 300, "right", count=2)
+jogo.mouse.drag((100, 100), (400, 300), duration=0.3)
+jogo.mouse.scroll(-3, 400, 300)
+jogo.mouse.move_by(50, 0)                # mouse real, relativo (camera)
 
-with pk.Input("Nome da janela") as inp:  # no fim solta o que ficou apertado
-    inp.key_down("shift"); inp.click(10, 10)
+with pk.Input("Nome da janela") as jogo: # no fim solta o que ficou apertado
+    jogo.keyboard.down("shift"); jogo.mouse.click(10, 10)
 
-with inp.hold("shift"):                  # segura durante o bloco
-    inp.click(10, 10)
-inp.press("ctrl+a", gap=0.03)            # pausa entre as teclas do combo
-inp.drag_path([(0, 0), (50, 80), (200, 90)])
-inp.sequence(["f1", 0.5, "ctrl+a", ("click", 10, 20)])
-inp.repeat("f1", interval=0.2, stop="f8")
+with jogo.keyboard.hold("shift"):        # segura durante o bloco
+    jogo.mouse.click(10, 10)
+jogo.keyboard.press("ctrl+a", gap=0.03)  # pausa entre as teclas do combo
+jogo.mouse.drag_path([(0, 0), (50, 80), (200, 90)])
+jogo.sequence(["f1", 0.5, "ctrl+a", ("mouse.click", 10, 20)])
+jogo.repeat("f1", interval=0.2, stop="f8")
 
-pk.wait_key("f8")                        # espera a tecla real
-pk.key_pressed("f2")                     # le o teclado real
+# sem janela: o Windows inteiro, e o teclado e o mouse de verdade
+pk.keyboard.wait("f8")                   # espera a tecla real
+pk.keyboard.is_pressed("f2")             # le o teclado real
+pk.mouse.position                        # (x, y) do cursor na tela
 pk.list_windows()                        # (hwnd, pid, classe, titulo)
-pk.list_windows(inp.hwnd)                # controles dentro da janela
+pk.list_windows(jogo.hwnd)               # controles dentro da janela
 ```
 
 - **Teclas:** nomes (`up`, `numpad7`, `numpad_up`, `f24`...), um caractere, scan code
@@ -124,8 +124,8 @@ pk.list_windows(inp.hwnd)                # controles dentro da janela
   ou com foco). `child=False` manda sempre à janela em si.
 - **Trava de segurança:** com alvo, `send`/`scan`/`cursor` recusam a tecla se ele não
   estiver em primeiro plano, e o clique se outra janela estiver por cima. Use
-  `inp.activate()`. Sem alvo (`pk.Input()`), vai para quem tiver o foco.
-- **Foco:** `inp.fake_focus()` avisa a janela que ela tem o foco, sem mudá-lo.
+  `jogo.focus()`. `pk.mouse` e `pk.keyboard` vão para quem tiver o foco.
+- **Foco:** `jogo.fake_focus()` avisa a janela que ela tem o foco, sem mudá-lo.
 - **Threads:** use um `Input` só; combos, cliques e arrastos saem inteiros.
 - **Qual funciona?** `python examples/input_probe.py "Título"` testa um por um.
 - **Limites:** não há driver. O Windows marca a entrada do `SendInput` como injetada, e
@@ -138,7 +138,7 @@ pk.list_windows(inp.hwnd)                # controles dentro da janela
 |---|---|
 | `read_pod<T>` genérico com buffer na stack | zero alocação no heap por leitura |
 | `PyBytes::new_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
-| `read_vec3` / `read_mat4` em uma leitura | 1 syscall em vez de 3 ou 16 |
+| `read_vector3` / `read_matrix4` em uma leitura | 1 syscall em vez de 3 ou 16 |
 | AOB scan: lê a região inteira de uma vez | 1 syscall em vez de N |
 | AOB scan: âncora via `memchr` (SIMD) | pula a maior parte do buffer sem comparar |
 | AOB scan dentro de `py.detach` | libera o GIL durante trabalho CPU-bound |
@@ -146,7 +146,7 @@ pk.list_windows(inp.hwnd)                # controles dentro da janela
 | `lto = "fat"`, `codegen-units = 1` | otimização entre crates no release |
 
 Erros nunca são silenciosos: toda leitura/escrita parcial ou inválida levanta
-`peekmem.MemoryError` com o endereço em hex e o erro do SO.
+`peekmem.MemoryAccessError` com o endereço em hex e o erro do SO.
 
 > Retomando o projeto? Leia **`COMECE-AQUI.md`** primeiro.
 
@@ -171,7 +171,7 @@ peekmem/
     ├── overlay.rs      # overlay em Direct2D
     ├── input.rs        # teclado e mouse
     ├── window.rs       # encontrar janelas
-    └── error.rs        # exceção peekmem.MemoryError
+    └── error.rs        # exceção peekmem.MemoryAccessError
 ```
 
 ## Instalação

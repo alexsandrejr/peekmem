@@ -29,6 +29,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::error::deprecated;
 use crate::window::{self, DpiScope, Target};
 
 /// Quanto esperar por uma janela no metodo `message`.
@@ -189,7 +190,7 @@ const NAMES: &[(&str, u16, bool)] = &[
     ("browser_back", 0xA6, true), ("browser_forward", 0xA7, true),
 ];
 
-/// So para leitura (`key_pressed`, `wait_key`): os botoes tambem tem codigo virtual.
+/// So para leitura (`is_pressed`, `wait`, `stop`): os botoes tambem tem codigo virtual.
 const MOUSE_NAMES: &[(&str, u16)] = &[
     ("mouse_left", 1),
     ("mouse_right", 2),
@@ -571,7 +572,7 @@ impl Shared {
     /// Com alvo, o SendInput so sai se a tecla for mesmo para ele.
     fn check_foreground(&self) -> PyResult<()> {
         if self.hwnd != 0 && !self.is_foreground()? {
-            return Err(err("the target window is not in the foreground: call activate()"));
+            return Err(err("the target window is not in the foreground: call focus()"));
         }
         Ok(())
     }
@@ -587,7 +588,7 @@ impl Shared {
         unsafe {
             let over = WindowFromPoint(p);
             if over.is_invalid() || GetAncestor(over, GA_ROOTOWNER) != GetAncestor(h, GA_ROOTOWNER) {
-                return Err(err("the target window is not under the cursor: call activate()"));
+                return Err(err("the target window is not under the cursor: call focus()"));
             }
         }
         Ok(())
@@ -795,7 +796,7 @@ impl Shared {
             let h = self.target()?;
             let _dpi = DpiScope::enter();
             if unsafe { IsIconic(h) }.as_bool() {
-                return Err(err("the target window is minimized: call activate()"));
+                return Err(err("the target window is minimized: call focus()"));
             }
             if !unsafe { ClientToScreen(h, &mut p) }.as_bool() {
                 return Err(os_err("ClientToScreen"));
@@ -1105,14 +1106,35 @@ fn point(x: Option<f64>, y: Option<f64>) -> PyResult<Option<(i32, i32)>> {
     }
 }
 
-/// Teclado e mouse para uma janela (ou para o Windows inteiro, sem alvo).
-#[pyclass(module = "peekmem", frozen)]
-pub struct Input {
+/// Codigo virtual de um botao, para ler o mouse de verdade.
+fn button_vk(b: Button) -> u16 {
+    match b {
+        Button::Left => 1,
+        Button::Right => 2,
+        Button::Middle => 4,
+        Button::X1 => 5,
+        Button::X2 => 6,
+    }
+}
+
+fn is_down(vks: &[u16]) -> bool {
+    vks.iter().all(|&vk| unsafe { GetAsyncKeyState(vk as i32) } < 0)
+}
+
+fn wait_vks(py: Python<'_>, vks: Vec<u16>, timeout: Option<f64>) -> PyResult<bool> {
+    let timeout = timeout.map(|t| duration("timeout", t)).transpose()?;
+    let mut watch = Watch { vks, armed: false };
+    py.detach(|| wait_watch(&mut watch, timeout))
+}
+
+/// O que `Input`, `Mouse` e `Keyboard` dividem: o alvo e o metodo padrao.
+#[derive(Clone)]
+struct Core {
     shared: Arc<Shared>,
     method: Method,
 }
 
-impl Input {
+impl Core {
     fn method(&self, m: Option<&str>) -> PyResult<Method> {
         let m = m.map_or(Ok(self.method), Method::parse)?;
         if !m.is_global() {
@@ -1125,180 +1147,11 @@ impl Input {
         resolve(spec, self.shared.layout())
     }
 
-    /// Confere todos os passos antes de rodar o primeiro.
-    fn parse_steps<'py>(
-        slf: &Bound<'py, Self>,
-        steps: &[Bound<'py, PyAny>],
-        method: Option<&str>,
-    ) -> PyResult<Vec<Step<'py>>> {
-        let this = slf.get();
-        this.method(method)?;
-        let kwargs = |name: &str| {
-            let d = PyDict::new(slf.py());
-            match method {
-                Some(m) if name != "move_rel" => d.set_item("method", m).map(|()| d),
-                _ => Ok(d),
-            }
-        };
-        let mut out = Vec::new();
-        for step in steps {
-            if let Ok(key) = step.extract::<String>() {
-                this.keys(&KeySpec::Name(key))?;
-                let args = PyTuple::new(slf.py(), [step])?;
-                out.push(Step::Call("press".into(), args, kwargs("press")?));
-            } else if let Ok(call) = step.cast::<PyTuple>() {
-                let name = call.get_item(0).and_then(|n| n.extract::<String>()).unwrap_or_default();
-                if !STEP_CALLS.contains(&name.as_str()) {
-                    return Err(bad(format!("unknown step {step}: use {}", STEP_CALLS.join(", "))));
-                }
-                let args = call.get_slice(1, call.len());
-                let kwargs = kwargs(&name)?;
-                out.push(Step::Call(name, args, kwargs));
-            } else if let Ok(secs) = step.extract::<f64>() {
-                out.push(Step::Pause(duration("pause", secs)?));
-            } else {
-                return Err(bad(format!(
-                    "invalid step {step}: use a key, a pause in seconds or (\"click\", x, y)"
-                )));
-            }
-        }
-        Ok(out)
-    }
-
-    fn run_steps(slf: &Bound<'_, Self>, steps: &[Step<'_>]) -> PyResult<()> {
-        let (py, sh) = (slf.py(), &slf.get().shared);
-        let before = py.detach(|| sh.held());
-        for step in steps {
-            let res = match step {
-                Step::Pause(d) => py.detach(|| wait(*d)),
-                Step::Call(name, args, kwargs) => {
-                    slf.call_method(name.as_str(), args, Some(kwargs)).map(|_| ())
-                }
-            };
-            if res.is_err() {
-                py.detach(|| sh.release_since(&before));
-                return res;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Metodos que podem ser passo de `sequence` e `repeat`.
-const STEP_CALLS: &[&str] = &[
-    "press", "key_down", "key_up", "write", "click", "mouse_down", "mouse_up", "move_to",
-    "move_rel", "drag", "drag_path", "scroll",
-];
-
-enum Step<'py> {
-    Pause(Duration),
-    Call(String, Bound<'py, PyTuple>, Bound<'py, PyDict>),
-}
-
-/// O que `Input.hold` devolve, para usar com `with`.
-#[pyclass(module = "peekmem", frozen)]
-pub struct Hold {
-    input: Py<Input>,
-    keys: Vec<Key>,
-    method: Method,
-    /// O que cada `with` aberto apertou (pode ser usado um dentro do outro).
-    pressed: Mutex<Vec<Vec<Key>>>,
-}
-
-#[pymethods]
-impl Hold {
-    fn __enter__(&self, py: Python<'_>) -> PyResult<Py<Input>> {
-        let sh = &self.input.get().shared;
-        py.detach(|| {
-            let mut st = sh.state.lock().unwrap();
-            let mut mine = Vec::new();
-            for &k in &self.keys {
-                // o que ja estava apertado nao e nosso: continua apertado no fim
-                if st.keys.iter().any(|h| h.key == k && h.method == self.method) {
-                    continue;
-                }
-                if let Err(e) = sh.key_down(&mut st, k, self.method) {
-                    for &k in mine.iter().rev() {
-                        let _ = sh.key_up(&mut st, k, self.method);
-                    }
-                    return Err(e);
-                }
-                mine.push(k);
-            }
-            self.pressed.lock().unwrap().push(mine);
-            Ok(())
-        })?;
-        Ok(self.input.clone_ref(py))
-    }
-
-    #[pyo3(signature = (*_args))]
-    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let sh = &self.input.get().shared;
-        py.detach(|| {
-            let mut st = sh.state.lock().unwrap();
-            let mine = self.pressed.lock().unwrap().pop().unwrap_or_default();
-            let mut res = Ok(());
-            for &k in mine.iter().rev() {
-                // release_all no meio do bloco ja pode ter soltado
-                if st.keys.iter().any(|h| h.key == k && h.method == self.method) {
-                    res = res.and(sh.key_up(&mut st, k, self.method));
-                }
-            }
-            res
-        })
-    }
-}
-
-#[pymethods]
-impl Input {
-    /// `target`: titulo (str) ou PID (int); ou `hwnd` direto; ou nada, para o
-    /// Windows inteiro. `child`: entregar ao controle certo dentro da janela.
-    #[new]
-    #[pyo3(signature = (target = None, method = None, *, hwnd = None, partial = false, child = true))]
-    fn new(
-        target: Option<Target>,
-        method: Option<&str>,
-        hwnd: Option<isize>,
-        partial: bool,
-        child: bool,
-    ) -> PyResult<Self> {
-        let hwnd = match (target, hwnd) {
-            (Some(_), Some(_)) => return Err(bad("give target or hwnd, not both")),
-            (Some(t), None) => window::find(t, partial)?.0 as isize,
-            (None, Some(h)) if unsafe { IsWindow(hwnd_of(h)) }.as_bool() => h,
-            (None, Some(h)) => return Err(err(format!("window {h:#x} not found"))),
-            (None, None) => 0,
-        };
-        let method = match method {
-            Some(m) => Method::parse(m)?,
-            None if hwnd == 0 => Method::Send,
-            None => Method::Post,
-        };
-        if hwnd == 0 && !method.is_global() {
-            return Err(bad("this method needs a target window"));
-        }
-        let shared = Arc::new(Shared { hwnd, child, state: Mutex::default() });
-        let mut all = INPUTS.lock().unwrap();
-        all.retain(|w| w.strong_count() > 0);
-        all.push(Arc::downgrade(&shared));
-        Ok(Self { shared, method })
-    }
-
-    /// Janela alvo, ou None.
-    #[getter]
-    fn hwnd(&self) -> Option<isize> {
-        (self.shared.hwnd != 0).then_some(self.shared.hwnd)
-    }
-
-    /// O alvo esta em primeiro plano?
-    #[getter]
-    fn is_foreground(&self) -> PyResult<bool> {
+    fn is_focused(&self) -> PyResult<bool> {
         self.shared.is_foreground()
     }
 
-    /// Traz o alvo para o primeiro plano (restaura se minimizado).
-    #[pyo3(signature = (timeout = 1.0))]
-    fn activate(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
+    fn focus(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
         let timeout = duration("timeout", timeout)?;
         let sh = &self.shared;
         py.detach(|| {
@@ -1333,7 +1186,6 @@ impl Input {
         })
     }
 
-    /// Diz a janela que ela tem o foco, sem mudar o foco de verdade.
     fn fake_focus(&self, py: Python<'_>) -> PyResult<()> {
         let sh = &self.shared;
         py.detach(|| {
@@ -1347,93 +1199,24 @@ impl Input {
 
     // ---------------------------------------------------------------- teclado
 
-    /// Aperta e solta uma tecla ou combo: "a", "f1", "ctrl+shift+a", 0x41.
-    /// `gap`: pausa entre as teclas do combo, ao apertar e ao soltar.
-    #[pyo3(signature = (key, hold = 0.06, method = None, gap = 0.0))]
-    fn press(
-        &self,
-        py: Python<'_>,
-        key: KeySpec,
-        hold: f64,
-        method: Option<&str>,
-        gap: f64,
-    ) -> PyResult<()> {
-        let (m, hold) = (self.method(method)?, duration("hold", hold)?);
+    fn press(&self, py: Python<'_>, key: KeySpec, hold: f64, method: Option<&str>, gap: f64) -> PyResult<()> {
+        let (m, hold) = (self.method(method)?, duration("hold_time", hold)?);
         let gap = duration("gap", gap)?;
         let keys = self.keys(&key)?;
         py.detach(|| self.shared.press(&keys, m, hold, gap))
     }
 
-    /// `with inp.hold("shift"):` segura durante o bloco e solta no fim.
-    #[pyo3(signature = (key, method = None))]
-    fn hold(slf: &Bound<'_, Self>, key: KeySpec, method: Option<&str>) -> PyResult<Hold> {
-        let this = slf.get();
+    /// `ret` e o que o `with ... as x` recebe.
+    fn hold(&self, key: KeySpec, method: Option<&str>, ret: Py<PyAny>) -> PyResult<Hold> {
         Ok(Hold {
-            input: slf.clone().unbind(),
-            keys: this.keys(&key)?,
-            method: this.method(method)?,
+            shared: self.shared.clone(),
+            ret,
+            keys: self.keys(&key)?,
+            method: self.method(method)?,
             pressed: Mutex::default(),
         })
     }
 
-    /// Passos em ordem: "ctrl+a" (tecla ou combo), 0.5 (pausa em segundos) ou
-    /// ("click", 10, 20) (chama um metodo deste Input). Se um passo falhar, solta o
-    /// que a sequencia deixou apertado.
-    #[pyo3(signature = (steps, method = None))]
-    fn sequence(
-        slf: &Bound<'_, Self>,
-        steps: Vec<Bound<'_, PyAny>>,
-        method: Option<&str>,
-    ) -> PyResult<()> {
-        let steps = Self::parse_steps(slf, &steps, method)?;
-        Self::run_steps(slf, &steps)
-    }
-
-    /// Repete um passo (ou uma lista deles) `times` vezes, ou ate a tecla real `stop`.
-    /// Devolve quantas vezes rodou.
-    #[pyo3(signature = (step, times = None, interval = 0.1, stop = None, method = None))]
-    fn repeat(
-        slf: &Bound<'_, Self>,
-        step: &Bound<'_, PyAny>,
-        times: Option<u64>,
-        interval: f64,
-        stop: Option<KeySpec>,
-        method: Option<&str>,
-    ) -> PyResult<u64> {
-        if times.is_none() && stop.is_none() {
-            return Err(bad("give times, stop or both"));
-        }
-        let interval = duration("interval", interval)?;
-        let steps = match step.cast::<PyList>() {
-            Ok(list) => list.iter().collect(),
-            Err(_) => vec![step.clone()],
-        };
-        let steps = Self::parse_steps(slf, &steps, method)?;
-        let mut watch = stop.as_ref().map(Watch::new).transpose()?;
-        if let Some(w) = &mut watch {
-            w.poll();
-        }
-        let py = slf.py();
-        let mut done = 0;
-        while times.is_none_or(|t| done < t) {
-            if done > 0 || watch.is_some() {
-                let time = if done > 0 { interval } else { Duration::ZERO };
-                let stopped = py.detach(|| match &mut watch {
-                    Some(w) => wait_watch(w, Some(time)),
-                    None => wait(time).map(|()| false),
-                })?;
-                if stopped {
-                    break;
-                }
-            }
-            py.check_signals()?;
-            Self::run_steps(slf, &steps)?;
-            done += 1;
-        }
-        Ok(done)
-    }
-
-    #[pyo3(signature = (key, method = None))]
     fn key_down(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
         let m = self.method(method)?;
         let keys = self.keys(&key)?;
@@ -1452,7 +1235,6 @@ impl Input {
         })
     }
 
-    #[pyo3(signature = (key, method = None))]
     fn key_up(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
         let m = self.method(method)?;
         let keys = self.keys(&key)?;
@@ -1467,17 +1249,7 @@ impl Input {
         })
     }
 
-    /// Digita um texto. `mode`: "char" (caractere pronto), "keys" (teclas do
-    /// layout), "replace" (insere num campo padrao) ou "settext" (troca o texto).
-    #[pyo3(signature = (text, interval = 0.0, mode = "char", method = None))]
-    fn write(
-        &self,
-        py: Python<'_>,
-        text: &str,
-        interval: f64,
-        mode: &str,
-        method: Option<&str>,
-    ) -> PyResult<()> {
+    fn write(&self, py: Python<'_>, text: &str, interval: f64, mode: &str, method: Option<&str>) -> PyResult<()> {
         let (m, interval) = (self.method(method)?, duration("interval", interval)?);
         let sh = &self.shared;
         let hkl = sh.layout();
@@ -1546,26 +1318,24 @@ impl Input {
 
     // ------------------------------------------------------------------ mouse
 
-    /// Move ate (x, y): area cliente do alvo, ou tela se nao houver alvo.
-    #[pyo3(signature = (x, y, duration = 0.0, method = None))]
-    fn move_to(
-        &self,
-        py: Python<'_>,
-        x: f64,
-        y: f64,
-        duration: f64,
-        method: Option<&str>,
-    ) -> PyResult<()> {
+    /// Cursor na area cliente do alvo (na tela, sem alvo).
+    fn position(&self) -> PyResult<(i32, i32)> {
+        let c = cursor_pos()?;
+        if self.shared.hwnd == 0 {
+            return Ok((c.x, c.y));
+        }
+        let o = self.shared.to_screen((0, 0))?;
+        Ok((c.x - o.x, c.y - o.y))
+    }
+
+    fn move_to(&self, py: Python<'_>, x: f64, y: f64, duration: f64, method: Option<&str>) -> PyResult<()> {
         let (m, time) = (self.method(method)?, self::duration("duration", duration)?);
         let p = (coord(x)?, coord(y)?);
         let sh = &self.shared;
         py.detach(|| sh.glide(&mut sh.state.lock().unwrap(), p, m, time))
     }
 
-    /// Move o mouse real em relacao a onde esta (camera de jogo em 1a pessoa).
-    /// Com `duration`, vai aos poucos.
-    #[pyo3(signature = (dx, dy, duration = 0.0))]
-    fn move_rel(&self, py: Python<'_>, dx: i32, dy: i32, duration: f64) -> PyResult<()> {
+    fn move_by(&self, py: Python<'_>, dx: i32, dy: i32, duration: f64) -> PyResult<()> {
         let time = self::duration("duration", duration)?;
         py.detach(|| {
             let _st = self.shared.state.lock().unwrap();
@@ -1587,8 +1357,6 @@ impl Input {
         })
     }
 
-    /// Clica. Sem x e y, na ultima posicao.
-    #[pyo3(signature = (x = None, y = None, button = "left", count = 1, hold = 0.06, interval = 0.06, method = None))]
     #[allow(clippy::too_many_arguments)]
     fn click(
         &self,
@@ -1602,19 +1370,11 @@ impl Input {
         method: Option<&str>,
     ) -> PyResult<()> {
         let (m, b, p) = (self.method(method)?, Button::parse(button)?, point(x, y)?);
-        let (hold, interval) = (duration("hold", hold)?, duration("interval", interval)?);
+        let (hold, interval) = (duration("hold_time", hold)?, duration("interval", interval)?);
         py.detach(|| self.shared.click(p, b, m, count, hold, interval))
     }
 
-    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
-    fn mouse_down(
-        &self,
-        py: Python<'_>,
-        x: Option<f64>,
-        y: Option<f64>,
-        button: &str,
-        method: Option<&str>,
-    ) -> PyResult<()> {
+    fn button_down(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
         let (m, b, p) = (self.method(method)?, Button::parse(button)?, point(x, y)?);
         let sh = &self.shared;
         py.detach(|| {
@@ -1626,15 +1386,7 @@ impl Input {
         })
     }
 
-    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
-    fn mouse_up(
-        &self,
-        py: Python<'_>,
-        x: Option<f64>,
-        y: Option<f64>,
-        button: &str,
-        method: Option<&str>,
-    ) -> PyResult<()> {
+    fn button_up(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
         let (m, b, p) = (self.method(method)?, Button::parse(button)?, point(x, y)?);
         let sh = &self.shared;
         py.detach(|| {
@@ -1645,30 +1397,7 @@ impl Input {
         })
     }
 
-    /// Aperta em (x1, y1), percorre o caminho e solta em (x2, y2).
-    #[pyo3(signature = (x1, y1, x2, y2, button = "left", duration = 0.2, hold = 0.06, method = None))]
-    #[allow(clippy::too_many_arguments)]
     fn drag(
-        &self,
-        py: Python<'_>,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        button: &str,
-        duration: f64,
-        hold: f64,
-        method: Option<&str>,
-    ) -> PyResult<()> {
-        let (m, b) = (self.method(method)?, Button::parse(button)?);
-        let (time, hold) = (self::duration("duration", duration)?, self::duration("hold", hold)?);
-        let points = [(coord(x1)?, coord(y1)?), (coord(x2)?, coord(y2)?)];
-        py.detach(|| self.shared.drag(&points, b, m, time, hold))
-    }
-
-    /// Arrasta passando por todos os pontos, sem soltar no meio.
-    #[pyo3(signature = (points, button = "left", duration = 0.2, hold = 0.06, method = None))]
-    fn drag_path(
         &self,
         py: Python<'_>,
         points: Vec<(f64, f64)>,
@@ -1678,7 +1407,7 @@ impl Input {
         method: Option<&str>,
     ) -> PyResult<()> {
         let (m, b) = (self.method(method)?, Button::parse(button)?);
-        let (time, hold) = (self::duration("duration", duration)?, self::duration("hold", hold)?);
+        let (time, hold) = (self::duration("duration", duration)?, self::duration("hold_time", hold)?);
         if points.len() < 2 {
             return Err(bad("drag_path needs at least 2 points"));
         }
@@ -1689,8 +1418,6 @@ impl Input {
         py.detach(|| self.shared.drag(&points, b, m, time, hold))
     }
 
-    /// Roda do mouse: positivo sobe (ou vai para a direita, com `horizontal`).
-    #[pyo3(signature = (amount, x = None, y = None, horizontal = false, method = None))]
     fn scroll(
         &self,
         py: Python<'_>,
@@ -1707,10 +1434,496 @@ impl Input {
         }
         py.detach(|| self.shared.scroll(p, delta.round() as i32, horizontal, m))
     }
+}
+
+/// Mouse de uma janela (`alvo.mouse`) ou do Windows inteiro (`peekmem.mouse`).
+/// Coordenadas: pixels da area cliente do alvo, ou da tela sem alvo.
+#[pyclass(module = "peekmem", frozen)]
+pub struct Mouse {
+    core: Core,
+}
+
+#[pymethods]
+impl Mouse {
+    /// Clica. Sem x e y, onde o mouse esta (ou na ultima posicao mandada).
+    #[pyo3(signature = (x = None, y = None, button = "left", count = 1, hold_time = 0.06, interval = 0.06, method = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn click(
+        &self,
+        py: Python<'_>,
+        x: Option<f64>,
+        y: Option<f64>,
+        button: &str,
+        count: u32,
+        hold_time: f64,
+        interval: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        self.core.click(py, x, y, button, count, hold_time, interval, method)
+    }
+
+    /// Aperta o botao (e segura).
+    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
+    fn down(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
+        self.core.button_down(py, x, y, button, method)
+    }
+
+    /// Solta o botao.
+    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
+    fn up(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
+        self.core.button_up(py, x, y, button, method)
+    }
+
+    /// Move ate (x, y). Com `duration`, vai aos poucos.
+    #[pyo3(signature = (x, y, duration = 0.0, method = None))]
+    fn r#move(&self, py: Python<'_>, x: f64, y: f64, duration: f64, method: Option<&str>) -> PyResult<()> {
+        self.core.move_to(py, x, y, duration, method)
+    }
+
+    /// Move o mouse de verdade a partir de onde esta (camera de jogo).
+    #[pyo3(signature = (dx, dy, duration = 0.0))]
+    fn move_by(&self, py: Python<'_>, dx: i32, dy: i32, duration: f64) -> PyResult<()> {
+        self.core.move_by(py, dx, dy, duration)
+    }
+
+    /// Aperta em `start`, vai ate `end` e solta: `drag((0, 0), (200, 90))`.
+    #[pyo3(signature = (start, end, button = "left", duration = 0.2, hold_time = 0.06, method = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn drag(
+        &self,
+        py: Python<'_>,
+        start: (f64, f64),
+        end: (f64, f64),
+        button: &str,
+        duration: f64,
+        hold_time: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        self.core.drag(py, vec![start, end], button, duration, hold_time, method)
+    }
+
+    /// Arrasta passando por todos os pontos, sem soltar no meio.
+    #[pyo3(signature = (points, button = "left", duration = 0.2, hold_time = 0.06, method = None))]
+    fn drag_path(
+        &self,
+        py: Python<'_>,
+        points: Vec<(f64, f64)>,
+        button: &str,
+        duration: f64,
+        hold_time: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        self.core.drag(py, points, button, duration, hold_time, method)
+    }
+
+    /// Roda do mouse: positivo sobe (ou vai para a direita, com `horizontal`).
+    #[pyo3(signature = (amount, x = None, y = None, horizontal = false, method = None))]
+    fn scroll(
+        &self,
+        py: Python<'_>,
+        amount: f64,
+        x: Option<f64>,
+        y: Option<f64>,
+        horizontal: bool,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        self.core.scroll(py, amount, x, y, horizontal, method)
+    }
+
+    /// Onde o cursor esta: na area cliente do alvo, ou na tela sem alvo.
+    #[getter]
+    fn position(&self) -> PyResult<(i32, i32)> {
+        self.core.position()
+    }
+
+    /// O botao esta apertado de verdade agora?
+    #[pyo3(signature = (button = "left"))]
+    fn is_pressed(&self, button: &str) -> PyResult<bool> {
+        Ok(is_down(&[button_vk(Button::parse(button)?)]))
+    }
+
+    /// Espera voce apertar o botao. False se o tempo acabar antes.
+    #[pyo3(signature = (button = "left", timeout = None))]
+    fn wait(&self, py: Python<'_>, button: &str, timeout: Option<f64>) -> PyResult<bool> {
+        wait_vks(py, vec![button_vk(Button::parse(button)?)], timeout)
+    }
+
+    fn __repr__(&self) -> String {
+        match self.core.shared.hwnd {
+            0 => "<peekmem.Mouse (whole screen)>".into(),
+            h => format!("<peekmem.Mouse hwnd={h:#x}>"),
+        }
+    }
+}
+
+/// Teclado de uma janela (`alvo.keyboard`) ou do Windows inteiro (`peekmem.keyboard`).
+/// Tecla: "a", "f1", "ctrl+shift+a", "sc:1e" (scan code) ou codigo virtual.
+#[pyclass(module = "peekmem", frozen)]
+pub struct Keyboard {
+    core: Core,
+}
+
+#[pymethods]
+impl Keyboard {
+    /// Aperta e solta uma tecla ou combo. `gap`: pausa entre as teclas do combo.
+    #[pyo3(signature = (key, hold_time = 0.06, method = None, gap = 0.0))]
+    fn press(&self, py: Python<'_>, key: KeySpec, hold_time: f64, method: Option<&str>, gap: f64) -> PyResult<()> {
+        self.core.press(py, key, hold_time, method, gap)
+    }
+
+    /// Aperta (e segura).
+    #[pyo3(signature = (key, method = None))]
+    fn down(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
+        self.core.key_down(py, key, method)
+    }
+
+    /// Solta.
+    #[pyo3(signature = (key, method = None))]
+    fn up(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
+        self.core.key_up(py, key, method)
+    }
+
+    /// `with alvo.keyboard.hold("shift"):` segura durante o bloco e solta no fim.
+    #[pyo3(signature = (key, method = None))]
+    fn hold(slf: &Bound<'_, Self>, key: KeySpec, method: Option<&str>) -> PyResult<Hold> {
+        slf.get().core.hold(key, method, slf.clone().into_any().unbind())
+    }
+
+    /// Digita um texto. `mode`: "char" (caractere pronto), "keys" (teclas do
+    /// layout), "replace" (insere num campo padrao) ou "settext" (troca o texto).
+    #[pyo3(signature = (text, interval = 0.0, mode = "char", method = None))]
+    fn write(&self, py: Python<'_>, text: &str, interval: f64, mode: &str, method: Option<&str>) -> PyResult<()> {
+        self.core.write(py, text, interval, mode, method)
+    }
+
+    /// A tecla (ou o combo inteiro) esta apertada de verdade agora?
+    fn is_pressed(&self, key: KeySpec) -> PyResult<bool> {
+        Ok(is_down(&real_vks(&key)?))
+    }
+
+    /// Espera voce apertar a tecla. False se o tempo acabar antes. Se ela ja
+    /// estava apertada, precisa soltar antes.
+    #[pyo3(signature = (key, timeout = None))]
+    fn wait(&self, py: Python<'_>, key: KeySpec, timeout: Option<f64>) -> PyResult<bool> {
+        wait_vks(py, real_vks(&key)?, timeout)
+    }
+
+    fn __repr__(&self) -> String {
+        match self.core.shared.hwnd {
+            0 => "<peekmem.Keyboard (whole system)>".into(),
+            h => format!("<peekmem.Keyboard hwnd={h:#x}>"),
+        }
+    }
+}
+
+/// Teclado e mouse para uma janela (ou para o Windows inteiro, sem alvo).
+#[pyclass(module = "peekmem", frozen)]
+pub struct Input {
+    core: Core,
+    mouse: Py<Mouse>,
+    keyboard: Py<Keyboard>,
+}
+
+impl Input {
+    fn create(
+        py: Python<'_>,
+        target: Option<Target>,
+        method: Option<&str>,
+        hwnd: Option<isize>,
+        partial: bool,
+        child: bool,
+    ) -> PyResult<Self> {
+        let hwnd = match (target, hwnd) {
+            (Some(_), Some(_)) => return Err(bad("give target or hwnd, not both")),
+            (Some(t), None) => window::find(t, partial)?.0 as isize,
+            (None, Some(h)) if unsafe { IsWindow(hwnd_of(h)) }.as_bool() => h,
+            (None, Some(h)) => return Err(err(format!("window {h:#x} not found"))),
+            (None, None) => 0,
+        };
+        let method = match method {
+            Some(m) => Method::parse(m)?,
+            None if hwnd == 0 => Method::Send,
+            None => Method::Post,
+        };
+        if hwnd == 0 && !method.is_global() {
+            return Err(bad("this method needs a target window"));
+        }
+        let shared = Arc::new(Shared { hwnd, child, state: Mutex::default() });
+        {
+            let mut all = INPUTS.lock().unwrap();
+            all.retain(|w| w.strong_count() > 0);
+            all.push(Arc::downgrade(&shared));
+        }
+        let core = Core { shared, method };
+        Ok(Self {
+            mouse: Py::new(py, Mouse { core: core.clone() })?,
+            keyboard: Py::new(py, Keyboard { core: core.clone() })?,
+            core,
+        })
+    }
+
+    /// Confere todos os passos antes de rodar o primeiro.
+    fn parse_steps<'py>(
+        slf: &Bound<'py, Self>,
+        steps: &[Bound<'py, PyAny>],
+        method: Option<&str>,
+    ) -> PyResult<Vec<Step<'py>>> {
+        let (py, this) = (slf.py(), slf.get());
+        this.core.method(method)?;
+        let kwargs = |name: &str| -> PyResult<Option<Bound<'py, PyDict>>> {
+            match method {
+                Some(m) if name != "mouse.move_by" => {
+                    let d = PyDict::new(py);
+                    d.set_item("method", m)?;
+                    Ok(Some(d))
+                }
+                _ => Ok(None),
+            }
+        };
+        let (mouse, keyboard) = (this.mouse.bind(py).as_any(), this.keyboard.bind(py).as_any());
+        let mut out = Vec::new();
+        for step in steps {
+            if let Ok(key) = step.extract::<String>() {
+                this.core.keys(&KeySpec::Name(key))?;
+                let args = PyTuple::new(py, [step])?;
+                out.push(Step::Call(keyboard.getattr("press")?, args, kwargs("keyboard.press")?));
+            } else if let Ok(call) = step.cast::<PyTuple>() {
+                let given = call.get_item(0).and_then(|n| n.extract::<String>()).unwrap_or_default();
+                let mut args = call.get_slice(1, call.len());
+                let mut name = given.as_str();
+                if let Some(&(old, new)) = OLD_STEPS.iter().find(|(old, _)| *old == given) {
+                    deprecated(py, &format!("the step name {old:?}"), &format!("{new:?}"))?;
+                    if old == "drag" && args.len() >= 4 {
+                        // (x1, y1, x2, y2, ...) -> ((x1, y1), (x2, y2), ...)
+                        let start = PyTuple::new(py, [args.get_item(0)?, args.get_item(1)?])?;
+                        let end = PyTuple::new(py, [args.get_item(2)?, args.get_item(3)?])?;
+                        let mut items = vec![start.into_any(), end.into_any()];
+                        items.extend(args.iter().skip(4));
+                        args = PyTuple::new(py, items)?;
+                    }
+                    name = new;
+                }
+                let Some((obj, attr)) = name.split_once('.').filter(|_| STEP_CALLS.contains(&name)) else {
+                    return Err(bad(format!("unknown step {step}: use {}", STEP_CALLS.join(", "))));
+                };
+                let target = if obj == "mouse" { mouse } else { keyboard };
+                out.push(Step::Call(target.getattr(attr)?, args, kwargs(name)?));
+            } else if let Ok(secs) = step.extract::<f64>() {
+                out.push(Step::Pause(duration("pause", secs)?));
+            } else if step.is_callable() {
+                out.push(Step::Func(step.clone()));
+            } else {
+                return Err(bad(format!(
+                    "invalid step {step}: use a key, a pause in seconds, (\"mouse.click\", x, y) or a function"
+                )));
+            }
+        }
+        Ok(out)
+    }
+
+    fn run_steps(slf: &Bound<'_, Self>, steps: &[Step<'_>]) -> PyResult<()> {
+        let (py, sh) = (slf.py(), &slf.get().core.shared);
+        let before = py.detach(|| sh.held());
+        for step in steps {
+            let res = match step {
+                Step::Pause(d) => py.detach(|| wait(*d)),
+                Step::Call(f, args, kwargs) => f.call(args, kwargs.as_ref()).map(|_| ()),
+                Step::Func(f) => f.call0().map(|_| ()),
+            };
+            if res.is_err() {
+                py.detach(|| sh.release_since(&before));
+                return res;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Metodos que podem ser passo de `sequence` e `repeat`: ("mouse.click", 10, 20).
+const STEP_CALLS: &[&str] = &[
+    "keyboard.press", "keyboard.down", "keyboard.up", "keyboard.write", "mouse.click",
+    "mouse.down", "mouse.up", "mouse.move", "mouse.move_by", "mouse.drag", "mouse.drag_path",
+    "mouse.scroll",
+];
+
+/// Nomes de passo da 0.7.0 (saem na 0.9.0).
+const OLD_STEPS: &[(&str, &str)] = &[
+    ("press", "keyboard.press"), ("key_down", "keyboard.down"), ("key_up", "keyboard.up"),
+    ("write", "keyboard.write"), ("click", "mouse.click"), ("mouse_down", "mouse.down"),
+    ("mouse_up", "mouse.up"), ("move_to", "mouse.move"), ("move_rel", "mouse.move_by"),
+    ("drag", "mouse.drag"), ("drag_path", "mouse.drag_path"), ("scroll", "mouse.scroll"),
+];
+
+enum Step<'py> {
+    Pause(Duration),
+    Call(Bound<'py, PyAny>, Bound<'py, PyTuple>, Option<Bound<'py, PyDict>>),
+    Func(Bound<'py, PyAny>),
+}
+
+/// O que `keyboard.hold` devolve, para usar com `with`.
+#[pyclass(module = "peekmem", frozen)]
+pub struct Hold {
+    shared: Arc<Shared>,
+    /// O que o `with ... as x` recebe.
+    ret: Py<PyAny>,
+    keys: Vec<Key>,
+    method: Method,
+    /// O que cada `with` aberto apertou (pode ser usado um dentro do outro).
+    pressed: Mutex<Vec<Vec<Key>>>,
+}
+
+#[pymethods]
+impl Hold {
+    fn __enter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let sh = &self.shared;
+        py.detach(|| {
+            let mut st = sh.state.lock().unwrap();
+            let mut mine = Vec::new();
+            for &k in &self.keys {
+                // o que ja estava apertado nao e nosso: continua apertado no fim
+                if st.keys.iter().any(|h| h.key == k && h.method == self.method) {
+                    continue;
+                }
+                if let Err(e) = sh.key_down(&mut st, k, self.method) {
+                    for &k in mine.iter().rev() {
+                        let _ = sh.key_up(&mut st, k, self.method);
+                    }
+                    return Err(e);
+                }
+                mine.push(k);
+            }
+            self.pressed.lock().unwrap().push(mine);
+            Ok(())
+        })?;
+        Ok(self.ret.clone_ref(py))
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let sh = &self.shared;
+        py.detach(|| {
+            let mut st = sh.state.lock().unwrap();
+            let mine = self.pressed.lock().unwrap().pop().unwrap_or_default();
+            let mut res = Ok(());
+            for &k in mine.iter().rev() {
+                // release_all no meio do bloco ja pode ter soltado
+                if st.keys.iter().any(|h| h.key == k && h.method == self.method) {
+                    res = res.and(sh.key_up(&mut st, k, self.method));
+                }
+            }
+            res
+        })
+    }
+}
+
+#[pymethods]
+impl Input {
+    /// `target`: titulo (str) ou PID (int); ou `hwnd` direto; ou nada, para o
+    /// Windows inteiro. `child`: entregar ao controle certo dentro da janela.
+    #[new]
+    #[pyo3(signature = (target = None, method = None, *, hwnd = None, partial = false, child = true))]
+    fn new(
+        py: Python<'_>,
+        target: Option<Target>,
+        method: Option<&str>,
+        hwnd: Option<isize>,
+        partial: bool,
+        child: bool,
+    ) -> PyResult<Self> {
+        Self::create(py, target, method, hwnd, partial, child)
+    }
+
+    /// O mouse desta janela: `alvo.mouse.click(10, 20)`.
+    #[getter]
+    fn mouse(&self, py: Python<'_>) -> Py<Mouse> {
+        self.mouse.clone_ref(py)
+    }
+
+    /// O teclado desta janela: `alvo.keyboard.press("f1")`.
+    #[getter]
+    fn keyboard(&self, py: Python<'_>) -> Py<Keyboard> {
+        self.keyboard.clone_ref(py)
+    }
+
+    /// Janela alvo, ou None.
+    #[getter]
+    fn hwnd(&self) -> Option<isize> {
+        (self.core.shared.hwnd != 0).then_some(self.core.shared.hwnd)
+    }
+
+    /// O alvo esta em primeiro plano (com o foco)?
+    #[getter]
+    fn is_focused(&self) -> PyResult<bool> {
+        self.core.is_focused()
+    }
+
+    /// Traz o alvo para o primeiro plano (restaura se minimizado).
+    #[pyo3(signature = (timeout = 1.0))]
+    fn focus(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
+        self.core.focus(py, timeout)
+    }
+
+    /// Diz a janela que ela tem o foco, sem mudar o foco de verdade.
+    fn fake_focus(&self, py: Python<'_>) -> PyResult<()> {
+        self.core.fake_focus(py)
+    }
+
+    /// Passos em ordem: "ctrl+a" (tecla ou combo), 0.5 (pausa em segundos),
+    /// ("mouse.click", 10, 20) ou uma funcao sem parametros. Se um passo falhar,
+    /// solta o que a sequencia deixou apertado.
+    #[pyo3(signature = (steps, method = None))]
+    fn sequence(slf: &Bound<'_, Self>, steps: Vec<Bound<'_, PyAny>>, method: Option<&str>) -> PyResult<()> {
+        let steps = Self::parse_steps(slf, &steps, method)?;
+        Self::run_steps(slf, &steps)
+    }
+
+    /// Repete um passo (ou uma lista deles) `times` vezes, ou ate a tecla real `stop`.
+    /// Devolve quantas vezes rodou.
+    #[pyo3(signature = (step, times = None, interval = 0.1, stop = None, method = None))]
+    fn repeat(
+        slf: &Bound<'_, Self>,
+        step: &Bound<'_, PyAny>,
+        times: Option<u64>,
+        interval: f64,
+        stop: Option<KeySpec>,
+        method: Option<&str>,
+    ) -> PyResult<u64> {
+        if times.is_none() && stop.is_none() {
+            return Err(bad("give times, stop or both"));
+        }
+        let interval = duration("interval", interval)?;
+        let steps = match step.cast::<PyList>() {
+            Ok(list) => list.iter().collect(),
+            Err(_) => vec![step.clone()],
+        };
+        let steps = Self::parse_steps(slf, &steps, method)?;
+        let mut watch = stop.as_ref().map(Watch::new).transpose()?;
+        if let Some(w) = &mut watch {
+            w.poll();
+        }
+        let py = slf.py();
+        let mut done = 0;
+        while times.is_none_or(|t| done < t) {
+            if done > 0 || watch.is_some() {
+                let time = if done > 0 { interval } else { Duration::ZERO };
+                let stopped = py.detach(|| match &mut watch {
+                    Some(w) => wait_watch(w, Some(time)),
+                    None => wait(time).map(|()| false),
+                })?;
+                if stopped {
+                    break;
+                }
+            }
+            py.check_signals()?;
+            Self::run_steps(slf, &steps)?;
+            done += 1;
+        }
+        Ok(done)
+    }
 
     /// Solta todas as teclas e botoes que este Input apertou.
     fn release_all(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.shared.release_all())
+        py.detach(|| self.core.shared.release_all())
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
@@ -1721,21 +1934,137 @@ impl Input {
     fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
         self.release_all(py)
     }
-}
 
-/// A tecla (ou o combo, ou "mouse_left" etc.) esta apertada agora?
-#[pyfunction]
-fn key_pressed(key: KeySpec) -> PyResult<bool> {
-    Ok(real_vks(&key)?.iter().all(|&vk| unsafe { GetAsyncKeyState(vk as i32) } < 0))
-}
+    // ------------------------------------ nomes antigos (saem na 0.9.0) ---
 
-/// Espera a tecla real ser apertada. False se o tempo acabar antes.
-#[pyfunction]
-#[pyo3(signature = (key, timeout = None))]
-fn wait_key(py: Python<'_>, key: KeySpec, timeout: Option<f64>) -> PyResult<bool> {
-    let timeout = timeout.map(|t| duration("timeout", t)).transpose()?;
-    let mut watch = Watch::new(&key)?;
-    py.detach(|| wait_watch(&mut watch, timeout))
+    #[getter]
+    fn is_foreground(&self, py: Python<'_>) -> PyResult<bool> {
+        deprecated(py, "Input.is_foreground", "Input.is_focused")?;
+        self.core.is_focused()
+    }
+
+    #[pyo3(signature = (timeout = 1.0))]
+    fn activate(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
+        deprecated(py, "Input.activate()", "Input.focus()")?;
+        self.core.focus(py, timeout)
+    }
+
+    #[pyo3(signature = (key, hold = 0.06, method = None, gap = 0.0))]
+    fn press(&self, py: Python<'_>, key: KeySpec, hold: f64, method: Option<&str>, gap: f64) -> PyResult<()> {
+        deprecated(py, "Input.press()", "Input.keyboard.press()")?;
+        self.core.press(py, key, hold, method, gap)
+    }
+
+    #[pyo3(signature = (key, method = None))]
+    fn hold(slf: &Bound<'_, Self>, key: KeySpec, method: Option<&str>) -> PyResult<Hold> {
+        deprecated(slf.py(), "Input.hold()", "Input.keyboard.hold()")?;
+        slf.get().core.hold(key, method, slf.clone().into_any().unbind())
+    }
+
+    #[pyo3(signature = (key, method = None))]
+    fn key_down(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
+        deprecated(py, "Input.key_down()", "Input.keyboard.down()")?;
+        self.core.key_down(py, key, method)
+    }
+
+    #[pyo3(signature = (key, method = None))]
+    fn key_up(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
+        deprecated(py, "Input.key_up()", "Input.keyboard.up()")?;
+        self.core.key_up(py, key, method)
+    }
+
+    #[pyo3(signature = (text, interval = 0.0, mode = "char", method = None))]
+    fn write(&self, py: Python<'_>, text: &str, interval: f64, mode: &str, method: Option<&str>) -> PyResult<()> {
+        deprecated(py, "Input.write()", "Input.keyboard.write()")?;
+        self.core.write(py, text, interval, mode, method)
+    }
+
+    #[pyo3(signature = (x, y, duration = 0.0, method = None))]
+    fn move_to(&self, py: Python<'_>, x: f64, y: f64, duration: f64, method: Option<&str>) -> PyResult<()> {
+        deprecated(py, "Input.move_to()", "Input.mouse.move()")?;
+        self.core.move_to(py, x, y, duration, method)
+    }
+
+    #[pyo3(signature = (dx, dy, duration = 0.0))]
+    fn move_rel(&self, py: Python<'_>, dx: i32, dy: i32, duration: f64) -> PyResult<()> {
+        deprecated(py, "Input.move_rel()", "Input.mouse.move_by()")?;
+        self.core.move_by(py, dx, dy, duration)
+    }
+
+    #[pyo3(signature = (x = None, y = None, button = "left", count = 1, hold = 0.06, interval = 0.06, method = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn click(
+        &self,
+        py: Python<'_>,
+        x: Option<f64>,
+        y: Option<f64>,
+        button: &str,
+        count: u32,
+        hold: f64,
+        interval: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        deprecated(py, "Input.click()", "Input.mouse.click()")?;
+        self.core.click(py, x, y, button, count, hold, interval, method)
+    }
+
+    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
+    fn mouse_down(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
+        deprecated(py, "Input.mouse_down()", "Input.mouse.down()")?;
+        self.core.button_down(py, x, y, button, method)
+    }
+
+    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
+    fn mouse_up(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
+        deprecated(py, "Input.mouse_up()", "Input.mouse.up()")?;
+        self.core.button_up(py, x, y, button, method)
+    }
+
+    #[pyo3(signature = (x1, y1, x2, y2, button = "left", duration = 0.2, hold = 0.06, method = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn drag(
+        &self,
+        py: Python<'_>,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        button: &str,
+        duration: f64,
+        hold: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        deprecated(py, "Input.drag(x1, y1, x2, y2)", "Input.mouse.drag((x1, y1), (x2, y2))")?;
+        self.core.drag(py, vec![(x1, y1), (x2, y2)], button, duration, hold, method)
+    }
+
+    #[pyo3(signature = (points, button = "left", duration = 0.2, hold = 0.06, method = None))]
+    fn drag_path(
+        &self,
+        py: Python<'_>,
+        points: Vec<(f64, f64)>,
+        button: &str,
+        duration: f64,
+        hold: f64,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        deprecated(py, "Input.drag_path()", "Input.mouse.drag_path()")?;
+        self.core.drag(py, points, button, duration, hold, method)
+    }
+
+    #[pyo3(signature = (amount, x = None, y = None, horizontal = false, method = None))]
+    fn scroll(
+        &self,
+        py: Python<'_>,
+        amount: f64,
+        x: Option<f64>,
+        y: Option<f64>,
+        horizontal: bool,
+        method: Option<&str>,
+    ) -> PyResult<()> {
+        deprecated(py, "Input.scroll()", "Input.mouse.scroll()")?;
+        self.core.scroll(py, amount, x, y, horizontal, method)
+    }
 }
 
 /// Codigos virtuais do combo, ou do botao do mouse ("mouse_left").
@@ -1749,9 +2078,25 @@ fn real_vks(spec: &KeySpec) -> PyResult<Vec<u16>> {
     Ok(resolve(spec, hkl)?.iter().map(|k| k.vk).collect())
 }
 
-/// Posicao do cursor na tela, em pixels reais.
+/// Nome antigo de `keyboard.is_pressed` / `mouse.is_pressed`.
 #[pyfunction]
-fn mouse_pos() -> PyResult<(i32, i32)> {
+fn key_pressed(py: Python<'_>, key: KeySpec) -> PyResult<bool> {
+    deprecated(py, "key_pressed()", "keyboard.is_pressed() or mouse.is_pressed()")?;
+    Ok(is_down(&real_vks(&key)?))
+}
+
+/// Nome antigo de `keyboard.wait` / `mouse.wait`.
+#[pyfunction]
+#[pyo3(signature = (key, timeout = None))]
+fn wait_key(py: Python<'_>, key: KeySpec, timeout: Option<f64>) -> PyResult<bool> {
+    deprecated(py, "wait_key()", "keyboard.wait() or mouse.wait()")?;
+    wait_vks(py, real_vks(&key)?, timeout)
+}
+
+/// Nome antigo de `mouse.position`.
+#[pyfunction]
+fn mouse_pos(py: Python<'_>) -> PyResult<(i32, i32)> {
+    deprecated(py, "mouse_pos()", "mouse.position")?;
     cursor_pos().map(|p| (p.x, p.y))
 }
 
@@ -1774,13 +2119,19 @@ fn release_all_inputs(py: Python<'_>) {
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
     m.add_class::<Input>()?;
+    m.add_class::<Mouse>()?;
+    m.add_class::<Keyboard>()?;
+    // `peekmem.mouse` e `peekmem.keyboard`: o Windows inteiro, sem alvo
+    let system = Input::create(py, None, None, None, false, true)?;
+    m.add("mouse", system.mouse)?;
+    m.add("keyboard", system.keyboard)?;
     m.add_function(wrap_pyfunction!(key_pressed, m)?)?;
     m.add_function(wrap_pyfunction!(wait_key, m)?)?;
     m.add_function(wrap_pyfunction!(mouse_pos, m)?)?;
     m.add_function(wrap_pyfunction!(list_windows, m)?)?;
-    m.py()
-        .import("atexit")?
+    py.import("atexit")?
         .call_method1("register", (wrap_pyfunction!(release_all_inputs, m)?,))?;
     Ok(())
 }

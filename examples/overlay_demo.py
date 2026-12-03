@@ -17,19 +17,19 @@ game = subprocess.Popen([sys.executable, GAME], stdout=subprocess.PIPE, text=Tru
 try:
     pid = int(game.stdout.readline())
     proc = pk.Process(pid)
-    world = proc.aob_scan_regions(SIGNATURE, "rw-")
+    world = proc.scan(SIGNATURE, prot="rw-")
     if world is None:
         sys.exit("assinatura nao encontrada")
-    count = proc.read_u32(world + COUNT_OFFSET)
-    # x, y e hp de todas as entidades: um batch por quadro
+    count = proc.read_uint32(world + COUNT_OFFSET)
+    # x, y e hp de todas as entidades: uma leitura junta por quadro
     fields = [world + ENTITIES_OFFSET + i * ENTITY_SIZE + f for i in range(count) for f in (0, 4, 8)]
     print(f"pid {pid}, world em {world:#x}, {count} entidades")
 
     ov = pk.Overlay(pid)
-    while ov.begin():
+    for _ in ov.frames():
         try:
-            values = proc.read_batch_f32(fields)
-        except pk.MemoryError:
+            values = proc.read_many(fields, "float32")
+        except pk.MemoryAccessError:
             break  # o jogo fechou no meio do quadro
         width, height = ov.size
         for x, y, hp in zip(values[0::3], values[1::3], values[2::3]):
@@ -37,6 +37,5 @@ try:
             ov.rect(x - 20, y - 20, 40, 40, color, thickness=2)
             ov.line(width / 2, height, x, y + 20, 0xFFFFFF60)
             ov.text(x - 20, y - 40, f"HP {hp:.0f}", size=14, color=color)
-        ov.end()
 finally:
     game.kill()

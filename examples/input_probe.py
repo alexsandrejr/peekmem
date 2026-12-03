@@ -22,7 +22,7 @@ for method in ("post", "message", "attach", "send", "scan"):
     time.sleep(3)
     try:
         if method in ("send", "scan"):
-            inp.activate()  # estes dois so vao para quem esta em primeiro plano
-        inp.press(key, method=method)
+            inp.focus()  # estes dois so vao para quem esta em primeiro plano
+        inp.keyboard.press(key, method=method)
     except (RuntimeError, ValueError) as e:
         print("  falhou:", e)

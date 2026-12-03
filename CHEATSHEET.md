@@ -1,14 +1,15 @@
-# peekmem 0.7.0: todas as funções
+# peekmem 0.8.0: todas as funções
 
 | Seção | Para quê |
 |---|---|
 | [Comece por aqui](#comece-por-aqui) | Um exemplo de cada parte |
-| [Funções gerais](#funções-gerais) · `pk.` | Processos, janelas, teclas reais, posição 3D na tela |
+| [Funções gerais](#funções-gerais) · `pk.` | Processos, janelas, posição 3D na tela |
 | [Memória](#memória) · `proc.` | [Números](#números) · [Texto](#texto) · [Vários de uma vez](#vários-de-uma-vez) · [Ponteiros](#ponteiros) · [Módulos](#módulos-e-regiões) · [Proteção](#proteção-e-memória-nova) · [Procurar bytes](#procurar-um-padrão-de-bytes) |
 | [Overlay](#overlay) · `ov.` | Desenhar por cima de uma janela |
-| [Teclado e mouse](#teclado-e-mouse) · `inp.` | [Qual método usar](#qual-método-usar) · [Teclado](#teclado) · [Mouse](#mouse) · [Sequências](#sequências-e-repetição) |
+| [Teclado e mouse](#teclado-e-mouse) · `jogo.mouse` `jogo.keyboard` | [Qual método usar](#qual-método-usar) · [Mouse](#mouse) · [Teclado](#teclado) · [Sequências](#sequências-e-repetição) |
 | [Nomes das teclas](#nomes-das-teclas) | O que escrever em `key` |
 | [Erros](#erros) | O que cada função pode levantar |
+| [Nomes antigos](#nomes-antigos) | O nome da 0.7.0 e o novo |
 
 **Como ler:** em `rect(x, y, w, h, color, thickness=1.0)`, os parâmetros com `=` são opcionais
 e têm esse valor se você omitir. Tempos são em segundos, posições na tela em pixels, e `hwnd` é o
@@ -20,21 +21,24 @@ número que o Windows dá a cada janela.
 import peekmem as pk
 
 # Memória
-proc = pk.Process.from_name("game.exe")
+proc = pk.Process("game.exe")
 base = proc.module_base("game.exe")
-vida = proc.read_f32(base + 0x10)
-proc.write_f32(base + 0x10, 100.0)
+vida = proc.read_float32(base + 0x10)
+proc.write_float32(base + 0x10, 100.0)
 
 # Overlay
 ov = pk.Overlay("Título da janela")
-while ov.begin():
+for _ in ov.frames():
     ov.text(10, 10, "Vida: 100")
-    ov.end()
 
-# Teclado e mouse
-inp = pk.Input("Título da janela")
-inp.press("f1")
-inp.click(400, 300)
+# Teclado e mouse de uma janela
+jogo = pk.Input("Título da janela")
+jogo.keyboard.press("f1")
+jogo.mouse.click(400, 300)
+
+# Teclado e mouse do Windows inteiro
+pk.keyboard.wait("f8")          # espera você apertar F8
+pk.mouse.position               # (x, y) do cursor na tela
 ```
 
 ## Funções gerais
@@ -43,18 +47,10 @@ inp.click(400, 300)
 |---|---|---|
 | `pk.list_processes()` | Programas abertos | `[(pid, nome), ...]` |
 | `pk.pid_by_name(name)` | PID de um programa pelo nome | `int`, ou `None` se não estiver aberto |
-| `pk.open_process(name)` | Abre um programa pelo nome | `Process` |
 | `pk.list_windows(parent=None)` | Janelas visíveis; com `parent` (um `hwnd`), os controles dentro dela | `[(hwnd, pid, classe, título), ...]` |
-| `pk.key_pressed(key)` | A tecla real está apertada agora? Aceita combos e botões do mouse | `bool` |
-| `pk.wait_key(key, timeout=None)` | Espera você apertar a tecla de verdade | `False` se o tempo acabar |
-| `pk.mouse_pos()` | Onde está o cursor na tela | `(x, y)` |
-| `pk.__version__` | Versão instalada | `"0.7.0"` |
-
-```python
-pk.wait_key("f8")          # o script só continua depois do F8
-```
-
-Em `wait_key`, se a tecla já estava apertada, precisa soltar antes.
+| `pk.mouse` | O mouse do Windows inteiro ([Mouse](#mouse)) | |
+| `pk.keyboard` | O teclado do Windows inteiro ([Teclado](#teclado)) | |
+| `pk.__version__` | Versão instalada | `"0.8.0"` |
 
 ### Posição 3D na tela
 
@@ -66,7 +62,7 @@ Transforma uma posição 3D do jogo em `(x, y)` na tela, para desenhar no overla
 o ponto estiver atrás da câmera.
 
 ```python
-m = proc.read_mat4(endereco_da_matriz)
+m = proc.read_matrix4(endereco_da_matriz)
 ponto = pk.world_to_screen(m, (10.0, 5.0, 2.0), *ov.size)
 ```
 
@@ -80,48 +76,55 @@ ponto = pk.world_to_screen(m, (10.0, 5.0, 2.0), *ov.size)
 
 | Função | O que faz |
 |---|---|
-| `pk.Process.from_name(name)` | Abre pelo nome: `pk.Process.from_name("game.exe")` |
-| `pk.Process(pid)` | Abre pelo PID: `pk.Process(1234)` |
+| `pk.Process(target)` | Abre pelo nome (`pk.Process("game.exe")`) ou pelo PID (`pk.Process(1234)`) |
 | `proc.pid` | PID do processo aberto |
 | `proc.is_alive` | `True` enquanto o programa está aberto |
-| `proc.is_64bit` | `False` se for de 32 bits: use `read_ptr32` e `read_ptr_chain32` |
+| `proc.is_64bit` | `False` se for de 32 bits: use `read_pointer32` e `follow32` |
 | `proc.path` | Caminho completo do .exe |
 
 ### Números
 
 ```python
-valor = proc.read_i32(endereco)
-proc.write_i32(endereco, valor)
+valor = proc.read_int32(endereco)
+proc.write_int32(endereco, valor)
 ```
 
-| Ler | Escrever | Tamanho | O que é |
-|---|---|---|---|
-| `read_i8(address)` | `write_i8(address, v)` | 1 byte | -128 a 127 |
-| `read_u8(address)` | `write_u8(address, v)` | 1 byte | 0 a 255 |
-| `read_i16(address)` | `write_i16(address, v)` | 2 bytes | -32.768 a 32.767 |
-| `read_u16(address)` | `write_u16(address, v)` | 2 bytes | 0 a 65.535 |
-| `read_i32(address)` | `write_i32(address, v)` | 4 bytes | inteiro (`int` em C) |
-| `read_u32(address)` | `write_u32(address, v)` | 4 bytes | inteiro sem negativo |
-| `read_i64(address)` | `write_i64(address, v)` | 8 bytes | inteiro |
-| `read_u64(address)` | `write_u64(address, v)` | 8 bytes | inteiro sem negativo |
-| `read_f32(address)` | `write_f32(address, v)` | 4 bytes | decimal (`float` em C) |
-| `read_f64(address)` | `write_f64(address, v)` | 8 bytes | decimal (`double` em C) |
-| `read_bool(address)` | `write_bool(address, v)` | 1 byte | `True` ou `False` |
-| `read_ptr(address)` | use `write_u64` | 8 bytes | endereço, programa de 64 bits |
-| `read_ptr32(address)` | use `write_u32` | 4 bytes | endereço, programa de 32 bits |
+O nome diz o tipo e o tamanho, como no numpy: `int` aceita negativo, `uint` não, `float` tem vírgula,
+e o número é o tamanho em bits (divida por 8 para ter os bytes).
+
+| Ler | Escrever | Tamanho | No Cheat Engine | O que é |
+|---|---|---|---|---|
+| `read_int8(address)` | `write_int8(address, value)` | 1 byte | | -128 a 127 |
+| `read_uint8(address)` | `write_uint8(address, value)` | 1 byte | Byte | 0 a 255 |
+| `read_int16(address)` | `write_int16(address, value)` | 2 bytes | 2 Bytes | -32.768 a 32.767 |
+| `read_uint16(address)` | `write_uint16(address, value)` | 2 bytes | | 0 a 65.535 |
+| `read_int32(address)` | `write_int32(address, value)` | 4 bytes | 4 Bytes | inteiro (`int` em C) |
+| `read_uint32(address)` | `write_uint32(address, value)` | 4 bytes | | inteiro sem negativo |
+| `read_int64(address)` | `write_int64(address, value)` | 8 bytes | 8 Bytes | inteiro |
+| `read_uint64(address)` | `write_uint64(address, value)` | 8 bytes | | inteiro sem negativo |
+| `read_float32(address)` | `write_float32(address, value)` | 4 bytes | Float | com vírgula (`float` em C) |
+| `read_float64(address)` | `write_float64(address, value)` | 8 bytes | Double | com vírgula (`double` em C) |
+| `read_bool(address)` | `write_bool(address, value)` | 1 byte | | `True` ou `False` |
+| `read_pointer(address)` | use `write_uint64` | 8 bytes | Pointer | endereço, programa de 64 bits |
+| `read_pointer32(address)` | use `write_uint32` | 4 bytes | Pointer | endereço, programa de 32 bits |
+
+> [!TIP]
+> O mesmo endereço lido com o tipo errado dá um número sem sentido, sem erro: os bytes `FF FF FF FF`
+> são `-1` em `read_int32` e `4294967295` em `read_uint32`. Use o tipo que o Cheat Engine mostra.
 
 ### Texto
 
 | Função | O que faz |
 |---|---|
-| `read_string(address, max=64)` | Lê `max` bytes e devolve o texto até o primeiro byte zero (UTF-8) |
-| `write_string(address, text, nul=True)` | Escreve em UTF-8; com `nul=True`, põe um zero no fim |
-| `read_wstring(address, max=64)` | O mesmo em UTF-16; `max` conta caracteres (um emoji conta como 2) |
-| `write_wstring(address, text, nul=True)` | Escreve em UTF-16 |
+| `read_string(address, max_len=64, encoding="utf-8")` | Lê e devolve o texto até o primeiro zero |
+| `write_string(address, text, nul=True, encoding="utf-8")` | Escreve; com `nul=True`, põe um zero no fim |
+
+`encoding` é `"utf-8"` ou `"utf-16"`. `max_len` conta bytes em UTF-8 e caracteres em UTF-16 (um emoji
+conta como 2).
 
 > [!TIP]
-> Se `read_string` devolver só a primeira letra, use `read_wstring`: o texto está em UTF-16, comum em
-> programas Windows.
+> Se `read_string` devolver só a primeira letra, use `encoding="utf-16"`: o texto está em UTF-16,
+> comum em programas Windows.
 
 Ao escrever, confira antes se o texto cabe no espaço do programa.
 
@@ -129,9 +132,9 @@ Ao escrever, confira antes se o texto cabe no espaço do programa.
 
 | Função | O que faz |
 |---|---|
-| `read_vec3(address)` | Lê 3 decimais f32 seguidos, como uma posição: `(x, y, z)` |
-| `write_vec3(address, v)` | Escreve os 3: `proc.write_vec3(endereco, (1.0, 2.0, 3.0))` |
-| `read_mat4(address)` | Lê 16 decimais f32 seguidos, como a matriz da câmera: `list` |
+| `read_vector3(address)` | Lê 3 `float32` seguidos, como uma posição: `(x, y, z)` |
+| `write_vector3(address, value)` | Escreve os 3: `proc.write_vector3(endereco, (1.0, 2.0, 3.0))` |
+| `read_matrix4(address)` | Lê 16 `float32` seguidos, como a matriz da câmera: `list` |
 
 ### Bytes crus
 
@@ -142,45 +145,39 @@ Ao escrever, confira antes se o texto cabe no espaço do programa.
 
 ### Vários de uma vez
 
-Mais rápido que ler um por um. **array** lê `count` valores seguidos a partir de um endereço;
-**batch** lê um valor de cada endereço. Os dois devolvem uma lista.
-
-| Seguidos | Espalhados | Tipo |
-|---|---|---|
-| `read_array_i16(address, count)` | `read_batch_i16(addresses)` | 2 bytes |
-| `read_array_u16(address, count)` | `read_batch_u16(addresses)` | 2 bytes, sem negativo |
-| `read_array_i32(address, count)` | `read_batch_i32(addresses)` | 4 bytes |
-| `read_array_u32(address, count)` | `read_batch_u32(addresses)` | 4 bytes, sem negativo |
-| `read_array_i64(address, count)` | `read_batch_i64(addresses)` | 8 bytes |
-| `read_array_u64(address, count)` | `read_batch_u64(addresses)` | 8 bytes, sem negativo |
-| `read_array_f32(address, count)` | `read_batch_f32(addresses)` | decimal (`float`) |
-| `read_array_f64(address, count)` | `read_batch_f64(addresses)` | decimal (`double`) |
+Mais rápido que ler um por um. Os dois devolvem uma lista.
 
 | Função | O que faz |
 |---|---|
-| `read_batch(addresses, size)` | Lê `size` bytes de cada endereço: `[bytes, bytes, ...]` |
-| `write_batch(items)` | Escreve vários pares `(endereço, bytes)` |
+| `read_array(address, type, count)` | `count` valores seguidos a partir de um endereço |
+| `read_many(addresses, type, size=None)` | Um valor de cada endereço da lista |
+| `write_many(items)` | Escreve vários pares `(endereço, bytes)` |
+
+`type` é o nome do tipo, como nas funções de números: `"int8"` `"uint8"` `"int16"` `"uint16"`
+`"int32"` `"uint32"` `"int64"` `"uint64"` `"float32"` `"float64"` `"pointer"` `"pointer32"`. Em
+`read_many`, `type="bytes"` com `size` devolve `size` bytes de cada endereço.
 
 ```python
-proc.read_array_i32(base + 0x100, 50)             # 50 números seguidos
-proc.read_batch_f32([base + 0x10, base + 0x90])   # um de cada lugar
-proc.write_batch([(base + 0x10, b"\x01"), (base + 0x40, b"\xff")])
+proc.read_array(base + 0x100, "int32", 50)               # 50 números seguidos
+proc.read_many([base + 0x10, base + 0x90], "float32")    # um de cada lugar
+proc.read_many([base + 0x10, base + 0x90], "bytes", 16)  # 16 bytes de cada lugar
+proc.write_many([(base + 0x10, b"\x01"), (base + 0x40, b"\xff")])
 ```
 
 > [!WARNING]
-> Em `write_batch`, se um item falhar, os anteriores já foram escritos.
+> Em `write_many`, se um item falhar, os anteriores já foram escritos.
 
 ### Ponteiros
 
 | Função | O que faz |
 |---|---|
-| `read_ptr_chain(base, offsets)` | Segue uma cadeia de ponteiros e devolve o endereço final |
-| `read_ptr_chain32(base, offsets)` | O mesmo para programas de 32 bits |
+| `follow(base, offsets)` | Segue uma cadeia de ponteiros e devolve o endereço final |
+| `follow32(base, offsets)` | O mesmo para programas de 32 bits |
 
 ```python
-proc.read_ptr_chain(base, [0x18, 0x40, 0x8])
-# a = read_ptr(base + 0x18)
-# a = read_ptr(a + 0x40)
+proc.follow(base, [0x18, 0x40, 0x8])
+# a = read_pointer(base + 0x18)
+# a = read_pointer(a + 0x40)
 # devolve a + 0x8            (o último só é somado)
 ```
 
@@ -192,7 +189,7 @@ Módulos são o .exe e as .dll.
 |---|---|---|
 | `module_base(name)` | Onde o módulo começa; o resultado fica em cache | `int` |
 | `clear_module_cache()` | Esquece o cache, se uma DLL foi recarregada | |
-| `list_modules()` | Módulos carregados | `[(nome, início, tamanho), ...]` |
+| `modules()` | Módulos carregados | `[(nome, início, tamanho), ...]` |
 | `regions()` | Partes da memória que dá para ler | `[(início, tamanho, proteção), ...]` |
 
 ### Proteção e memória nova
@@ -214,24 +211,32 @@ proc.protect(endereco, 16, antes)
 
 ### Procurar um padrão de bytes
 
-`pattern` é um texto em hexadecimal, e `??` vale qualquer byte: `"48 8B 05 ?? ?? ?? ??"`
+```python
+scan(pattern, module=None, *, start=None, size=None, prot=None)
+scan_all(pattern, module=None, *, start=None, size=None, prot=None)
+```
 
-| Onde procurar | Só o primeiro | Todos |
-|---|---|---|
-| Um trecho, todo legível | `aob_scan(pattern, start, size)` | `aob_scan_all(pattern, start, size)` |
-| Um módulo | `aob_scan_module(module, pattern)` | `aob_scan_module_all(module, pattern)` |
-| Toda a memória legível | `aob_scan_regions(pattern, prot=None)` | `aob_scan_regions_all(pattern, prot=None)` |
+| Função | O que faz |
+|---|---|
+| `scan` | Devolve o primeiro endereço que casa, ou `None` |
+| `scan_all` | Devolve todos, numa lista (vazia se não achar) |
 
-"Só o primeiro" devolve o endereço ou `None`. "Todos" devolve uma lista, vazia se não achar.
-`prot` limita a busca: `"rw-"` (dados), `"r-x"` (código), `"r--"` ou `"rwx"`.
+`pattern` é um texto em hexadecimal, e `??` vale qualquer byte: `"48 8B 05 ?? ?? ?? ??"`. Onde
+procura depende do que você passar:
+
+| Você passa | Procura em |
+|---|---|
+| `module` | Um módulo inteiro: `scan(pattern, "client.dll")` |
+| `start` e `size` | Um trecho, todo legível: `scan(pattern, start=endereco, size=4096)` |
+| nada | Toda a memória legível; `prot` limita: `"rw-"` (dados), `"r-x"` (código), `"r--"` ou `"rwx"` |
 
 ```python
-proc.aob_scan_module("client.dll", "48 8B 05 ?? ?? ?? ??")
-proc.aob_scan_regions_all("88 77 66 55", "rw-")
+proc.scan("48 8B 05 ?? ?? ?? ??", "client.dll")
+proc.scan_all("88 77 66 55", prot="rw-")
 ```
 
 > [!NOTE]
-> Nos `_all` de módulo e de toda a memória, mais de 1.000.000 de resultados é erro.
+> No `scan_all` de módulo e de toda a memória, mais de 1.000.000 de resultados é erro.
 
 ## Overlay
 
@@ -249,15 +254,24 @@ Use o overlay só na thread que o criou.
 
 ### Cada quadro
 
+```python
+for _ in ov.frames():
+    ov.rect(10, 10, 50, 50, 0xFF0000FF)
+```
+
 | Função | O que faz |
 |---|---|
-| `begin()` | Começa um quadro; devolve `False` quando a janela fechou |
-| `end()` | Mostra o quadro e espera o monitor (vsync) |
+| `frames()` | Cada volta do `for` é um quadro: começa, você desenha, e ele mostra na volta seguinte. Para quando a janela fecha |
 | `ov.size` | `(largura, altura)` da área da janela |
+| `begin()` | O jeito manual: começa um quadro; devolve `False` quando a janela fechou |
+| `end()` | Mostra o quadro de `begin()` e espera o monitor (vsync) |
+
+O quadro em que você sai do `for` com `break` não é mostrado.
 
 ### Desenhar
 
-Entre `begin()` e `end()`. O ponto `(0, 0)` é o canto de cima, à esquerda, da área da janela.
+Dentro do `for` (ou entre `begin()` e `end()`). O ponto `(0, 0)` é o canto de cima, à esquerda, da
+área da janela.
 
 ```python
 rect(x, y, w, h, color, thickness=1.0, fill=False)
@@ -293,6 +307,14 @@ text_size(text, size=14.0, font="Segoe UI")     # devolve (largura, altura)
 ## Teclado e mouse
 
 ```python
+jogo = pk.Input("Título da janela")
+jogo.mouse.click(400, 300)
+jogo.keyboard.press("f1")
+```
+
+Sem janela, use `pk.mouse` e `pk.keyboard`: agem no Windows inteiro, em quem tiver o foco.
+
+```python
 pk.Input(target=None, method=None, *, hwnd=None, partial=False, child=True)
 ```
 
@@ -304,15 +326,14 @@ pk.Input(target=None, method=None, *, hwnd=None, partial=False, child=True)
 | `partial` | `True`: basta um pedaço do título, se só uma janela o tiver |
 | `child` | `True`: envia ao controle certo dentro da janela; `False`: à janela em si |
 
-Sem `target` e sem `hwnd`, age no Windows inteiro, em quem tiver o foco. `hwnd`, `partial` e `child`
-só pelo nome: `pk.Input(hwnd=1234)`.
+`hwnd`, `partial` e `child` só pelo nome: `pk.Input(hwnd=1234)`.
 
 Com `with`, solta no fim tudo o que ficou apertado:
 
 ```python
-with pk.Input("Título") as inp:
-    inp.key_down("shift")
-    inp.click(10, 10)
+with pk.Input("Título") as jogo:
+    jogo.keyboard.down("shift")
+    jogo.mouse.click(10, 10)
 ```
 
 ### Qual método usar
@@ -326,8 +347,8 @@ with pk.Input("Título") as inp:
 | `"scan"` | não | Jogos (DirectInput e Raw Input) |
 | `"cursor"` | não | Quando o movimento do mouse no `send` não funciona |
 
-"Não" quer dizer que a janela precisa estar em primeiro plano: chame `inp.activate()` antes.
-O método pode mudar em uma chamada só: `inp.press("w", method="scan")`.
+"Não" quer dizer que a janela precisa estar em primeiro plano: chame `jogo.focus()` antes.
+O método pode mudar em uma chamada só: `jogo.keyboard.press("w", method="scan")`.
 
 > [!TIP]
 > Não sabe qual funciona? `python examples/input_probe.py "Título" f1` testa um por um.
@@ -336,30 +357,90 @@ O método pode mudar em uma chamada só: `inp.press("w", method="scan")`.
 
 | Função | O que faz |
 |---|---|
-| `inp.hwnd` | Número da janela alvo, ou `None` |
-| `inp.is_foreground` | `True` se o alvo está em primeiro plano; precisa de alvo |
-| `activate(timeout=1.0)` | Traz a janela para o primeiro plano; dá erro se o Windows não deixar |
+| `jogo.hwnd` | Número da janela alvo, ou `None` |
+| `jogo.is_focused` | `True` se o alvo está em primeiro plano; precisa de alvo |
+| `focus(timeout=1.0)` | Traz a janela para o primeiro plano; dá erro se o Windows não deixar |
 | `fake_focus()` | Avisa a janela que ela tem o foco, sem mudar o foco de verdade |
 
-### Teclado
+### Mouse
+
+`jogo.mouse` (ou `pk.mouse`). `x` e `y` contam a partir do canto de cima, à esquerda, da área da
+janela (da tela, em `pk.mouse`). `button` é `"left"`, `"right"`, `"middle"`, `"x1"` ou `"x2"`
+(botões laterais).
+
+```python
+click(x=None, y=None, button="left", count=1, hold_time=0.06, interval=0.06, method=None)
+down(x=None, y=None, button="left", method=None)
+up(x=None, y=None, button="left", method=None)
+move(x, y, duration=0.0, method=None)
+move_by(dx, dy, duration=0.0)
+drag(start, end, button="left", duration=0.2, hold_time=0.06, method=None)
+drag_path(points, button="left", duration=0.2, hold_time=0.06, method=None)
+scroll(amount, x=None, y=None, horizontal=False, method=None)
+position
+is_pressed(button="left")
+wait(button="left", timeout=None)
+```
 
 | Função | O que faz |
 |---|---|
-| `press(key, hold=0.06, method=None, gap=0.0)` | Aperta e solta uma tecla ou combo |
-| `key_down(key, method=None)` | Aperta e deixa apertada |
-| `key_up(key, method=None)` | Solta |
-| `hold(key, method=None)` | Segura durante o bloco `with` e solta no fim, mesmo se der erro |
-| `write(text, interval=0.0, mode="char", method=None)` | Digita um texto; `interval` é a pausa entre os caracteres |
+| `click` | Clica; `count=2` clica duas vezes, com a pausa `interval`. Sem `x` e `y`, na última posição |
+| `down` | Aperta o botão e deixa apertado |
+| `up` | Solta o botão |
+| `move` | Move até `(x, y)`; com `duration`, vai aos poucos |
+| `move_by` | Move o mouse real a partir de onde está (câmera de jogo); com `duration`, vai aos poucos |
+| `drag` | Segura em `start`, arrasta até `end` e solta; `hold_time` é a espera antes e depois de mover |
+| `drag_path` | Arrasta por vários pontos sem soltar; `duration` é o tempo do caminho todo |
+| `scroll` | Roda: `3` sobe, `-3` desce. Com `horizontal=True`, positivo vai para a direita |
+| `position` | Onde o cursor está, `(x, y)`; sem parênteses: `jogo.mouse.position` |
+| `is_pressed` | O botão está apertado de verdade agora? |
+| `wait` | Espera você apertar o botão de verdade; devolve `False` se o tempo acabar |
 
 ```python
-inp.press("f1")
-inp.press("ctrl+shift+a")
-
-with inp.hold("shift"):
-    inp.click(100, 50)
+jogo.mouse.click(400, 300)
+jogo.mouse.click(400, 300, "right")
+jogo.mouse.drag((100, 100), (400, 300), duration=0.3)
+jogo.mouse.drag_path([(0, 0), (50, 80), (200, 90)], duration=0.5)
 ```
 
-Em `press`, `hold` é quanto tempo a tecla fica apertada e `gap` é a pausa entre as teclas do combo.
+> [!NOTE]
+> Em `move_by`, a distância pode mudar se a aceleração do mouse do Windows estiver ligada.
+
+### Teclado
+
+`jogo.keyboard` (ou `pk.keyboard`).
+
+```python
+press(key, hold_time=0.06, method=None, gap=0.0)
+down(key, method=None)
+up(key, method=None)
+hold(key, method=None)
+write(text, interval=0.0, mode="char", method=None)
+is_pressed(key)
+wait(key, timeout=None)
+```
+
+| Função | O que faz |
+|---|---|
+| `press` | Aperta e solta uma tecla ou combo; `hold_time` é quanto tempo fica apertada, `gap` a pausa entre as teclas do combo |
+| `down` | Aperta e deixa apertada |
+| `up` | Solta |
+| `hold` | Segura durante o bloco `with` e solta no fim, mesmo se der erro |
+| `write` | Digita um texto; `interval` é a pausa entre os caracteres |
+| `is_pressed` | A tecla (ou o combo inteiro) está apertada de verdade agora? |
+| `wait` | Espera você apertar a tecla de verdade; devolve `False` se o tempo acabar. Se ela já estava apertada, precisa soltar antes |
+
+```python
+jogo.keyboard.press("f1")
+jogo.keyboard.press("ctrl+shift+a")
+
+with jogo.keyboard.hold("shift"):
+    jogo.mouse.click(100, 50)
+
+pk.keyboard.wait("f8")          # o script só continua depois do F8
+```
+
+`is_pressed` e `wait` leem o teclado de verdade, com ou sem janela alvo.
 
 > [!TIP]
 > Se a janela ignorar o Ctrl ou o Shift de um combo, experimente `gap=0.03`.
@@ -375,43 +456,6 @@ Em `press`, `hold` é quanto tempo a tecla fica apertada e `gap` é a pausa entr
 | `"settext"` | Troca todo o texto do campo |
 
 </details>
-
-### Mouse
-
-`x` e `y` contam a partir do canto de cima, à esquerda, da área da janela (da tela, se não houver
-alvo). `button` é `"left"`, `"right"`, `"middle"`, `"x1"` ou `"x2"` (botões laterais).
-
-```python
-click(x=None, y=None, button="left", count=1, hold=0.06, interval=0.06, method=None)
-mouse_down(x=None, y=None, button="left", method=None)
-mouse_up(x=None, y=None, button="left", method=None)
-move_to(x, y, duration=0.0, method=None)
-move_rel(dx, dy, duration=0.0)
-drag(x1, y1, x2, y2, button="left", duration=0.2, hold=0.06, method=None)
-drag_path(points, button="left", duration=0.2, hold=0.06, method=None)
-scroll(amount, x=None, y=None, horizontal=False, method=None)
-```
-
-| Função | O que faz |
-|---|---|
-| `click` | Clica; `count=2` clica duas vezes, com a pausa `interval`. Sem `x` e `y`, na última posição |
-| `mouse_down` | Aperta o botão e deixa apertado |
-| `mouse_up` | Solta o botão |
-| `move_to` | Move até `(x, y)`; com `duration`, vai aos poucos |
-| `move_rel` | Move o mouse real a partir de onde está (câmera de jogo); com `duration`, vai aos poucos |
-| `drag` | Segura, arrasta até `(x2, y2)` e solta; `hold` é a espera antes e depois de mover |
-| `drag_path` | Arrasta por vários pontos sem soltar; `duration` é o tempo do caminho todo |
-| `scroll` | Roda: `3` sobe, `-3` desce. Com `horizontal=True`, positivo vai para a direita |
-
-```python
-inp.click(400, 300)
-inp.click(400, 300, "right")
-inp.drag(100, 100, 400, 300, duration=0.3)
-inp.drag_path([(0, 0), (50, 80), (200, 90)], duration=0.5)
-```
-
-> [!NOTE]
-> Em `move_rel`, a distância pode mudar se a aceleração do mouse do Windows estiver ligada.
 
 ### Sequências e repetição
 
@@ -429,20 +473,23 @@ repeat(step, times=None, interval=0.1, stop=None, method=None)     # devolve qua
 |---|---|
 | `"ctrl+a"` | Aperta a tecla ou combo |
 | `0.5` | Pausa, em segundos |
-| `("click", 10, 20)` | Chama um método deste `Input` com esses parâmetros |
+| `("mouse.click", 10, 20)` | Chama o método com esses parâmetros, como `jogo.mouse.click(10, 20)` |
+| `lambda: ...` | Chama a função, sem parâmetros |
 
-Métodos aceitos: `press` `key_down` `key_up` `write` `click` `mouse_down` `mouse_up` `move_to`
-`move_rel` `drag` `drag_path` `scroll`.
+Nomes aceitos: `keyboard.press` `keyboard.down` `keyboard.up` `keyboard.write` `mouse.click`
+`mouse.down` `mouse.up` `mouse.move` `mouse.move_by` `mouse.drag` `mouse.drag_path` `mouse.scroll`.
 
 ```python
-inp.sequence(["f1", 0.5, "ctrl+a", ("click", 10, 20)])
-inp.repeat("f1", times=10, interval=0.2)
-inp.repeat(["f1", 0.5, "f2"], stop="f8")          # até você apertar F8
+jogo.sequence(["f1", 0.5, "ctrl+a", ("mouse.click", 10, 20)])
+jogo.sequence(["f1", lambda: print("apertei F1")])
+jogo.repeat("f1", times=10, interval=0.2)
+jogo.repeat(["f1", 0.5, "f2"], stop="f8")          # até você apertar F8
 ```
 
 > [!IMPORTANT]
 > `stop` é uma tecla real, conferida entre uma repetição e outra. Use uma que os passos não apertem.
-> Um número solto é sempre pausa: para um código de tecla, escreva `("press", 0x41)`.
+> Um número solto é sempre pausa: para um código de tecla, escreva `("keyboard.press", 0x41)`.
+> O `method` de `sequence` e `repeat` não vale dentro das funções.
 
 ### Soltar tudo
 
@@ -471,21 +518,56 @@ Combos com `+`: `"ctrl+c"`, `"ctrl+shift+a"`, `"alt+f4"`
 | Mídia | `volume_mute` `volume_down` `volume_up` `media_play` `media_next` `media_prev` `media_stop` |
 | Navegador | `browser_back` `browser_forward` |
 | Avançado | código virtual `0x41`, scan code `"sc:1e"` ou `"sc:e048"` |
-| Botões do mouse, só em `key_pressed` e `wait_key` | `mouse_left` `mouse_right` `mouse_middle` `mouse_x1` `mouse_x2` |
+| Botões do mouse, em `stop` de `repeat` (no resto, use `mouse.is_pressed`) | `mouse_left` `mouse_right` `mouse_middle` `mouse_x1` `mouse_x2` |
 
 ## Erros
 
 | Erro | Quando |
 |---|---|
-| `pk.MemoryError` | Processo, memória ou busca: endereço inválido, processo fechado, acesso negado... |
-| `RuntimeError` | Overlay e `Input`: janela não encontrada, fechada, fora do primeiro plano... |
-| `ValueError` | Overlay, `Input` e `world_to_screen`: valor inválido, como uma tecla que não existe |
-
-`pk.MemoryError` não é o `MemoryError` do Python: use o nome com `pk.`
+| `pk.MemoryAccessError` | Processo, memória ou busca: endereço inválido, processo fechado, acesso negado... |
+| `RuntimeError` | Overlay, teclado e mouse: janela não encontrada, fechada, fora do primeiro plano... |
+| `ValueError` | Valor inválido, como uma tecla, um tipo ou um encoding que não existe |
 
 ```python
 try:
-    vida = proc.read_f32(endereco)
-except pk.MemoryError as e:
+    vida = proc.read_float32(endereco)
+except pk.MemoryAccessError as e:
     print(e)
 ```
+
+## Nomes antigos
+
+Os nomes da 0.7.0 continuam funcionando até a 0.9.0, com um aviso (`DeprecationWarning`) que diz o
+nome novo. O Python mostra o aviso quando a chamada está no script que você roda.
+
+| 0.7.0 | 0.8.0 |
+|---|---|
+| `pk.Process.from_name(name)`, `pk.open_process(name)` | `pk.Process(name)` |
+| `read_i8` `read_u8` `read_i16` ... `read_f32` `read_f64` | `read_int8` `read_uint8` `read_int16` ... `read_float32` `read_float64` |
+| `write_i32(address, v)` e os outros | `write_int32(address, value)` e os outros |
+| `read_ptr` / `read_ptr32` | `read_pointer` / `read_pointer32` |
+| `read_array_f32(address, count)` | `read_array(address, "float32", count)` |
+| `read_batch_f32(addresses)` | `read_many(addresses, "float32")` |
+| `read_batch(addresses, size)` | `read_many(addresses, "bytes", size)` |
+| `write_batch(items)` | `write_many(items)` |
+| `read_vec3` / `write_vec3` / `read_mat4` | `read_vector3` / `write_vector3` / `read_matrix4` |
+| `read_string(address, max=64)` | `read_string(address, max_len=64)` |
+| `read_wstring` / `write_wstring` | `read_string` / `write_string` com `encoding="utf-16"` |
+| `read_ptr_chain` / `read_ptr_chain32` | `follow` / `follow32` |
+| `list_modules()` | `modules()` |
+| `aob_scan(pattern, start, size)` | `scan(pattern, start=start, size=size)` |
+| `aob_scan_module(module, pattern)` | `scan(pattern, module)` |
+| `aob_scan_regions(pattern, prot)` | `scan(pattern, prot=prot)` |
+| `aob_scan_all`, `_module_all`, `_regions_all` | `scan_all`, com os mesmos parâmetros de `scan` |
+| `pk.MemoryError` | `pk.MemoryAccessError` |
+| `ov.begin()` ... `ov.end()` | `for _ in ov.frames():` (`begin` e `end` continuam, sem aviso) |
+| `inp.press` `inp.key_down` `inp.key_up` `inp.hold` `inp.write` | `inp.keyboard.press` `.down` `.up` `.hold` `.write` |
+| `inp.click` `inp.mouse_down` `inp.mouse_up` `inp.scroll` `inp.drag_path` | `inp.mouse.click` `.down` `.up` `.scroll` `.drag_path` |
+| `inp.move_to(x, y)` / `inp.move_rel(dx, dy)` | `inp.mouse.move(x, y)` / `inp.mouse.move_by(dx, dy)` |
+| `inp.drag(x1, y1, x2, y2)` | `inp.mouse.drag((x1, y1), (x2, y2))` |
+| `hold=` em `press` e `click`, `drag` | `hold_time=` |
+| `inp.activate()` / `inp.is_foreground` | `inp.focus()` / `inp.is_focused` |
+| passo `("click", 10, 20)` | passo `("mouse.click", 10, 20)` |
+| `pk.key_pressed(key)` / `pk.wait_key(key)` | `pk.keyboard.is_pressed(key)` / `pk.keyboard.wait(key)` |
+| `pk.key_pressed("mouse_left")` | `pk.mouse.is_pressed("left")` |
+| `pk.mouse_pos()` | `pk.mouse.position` |

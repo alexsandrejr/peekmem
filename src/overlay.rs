@@ -589,6 +589,33 @@ fn check_text_size(size: f32) -> PyResult<()> {
     Ok(())
 }
 
+/// O que `Overlay.frames()` devolve: cada volta do `for` e um quadro.
+#[pyclass(module = "peekmem")]
+pub struct Frames {
+    overlay: Py<Overlay>,
+    /// Um quadro comecou e ainda nao foi desenhado.
+    open: bool,
+}
+
+#[pymethods]
+impl Frames {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<Overlay>>> {
+        let mut ov = self.overlay.bind(py).borrow_mut();
+        if std::mem::take(&mut self.open) {
+            ov.end(py)?;
+        }
+        if !ov.begin()? {
+            return Ok(None);
+        }
+        self.open = true;
+        Ok(Some(self.overlay.clone_ref(py)))
+    }
+}
+
 #[pyclass(module = "peekmem")]
 pub struct Overlay {
     inner: Inner,
@@ -634,6 +661,12 @@ impl Overlay {
         self.check()?;
         let inner = &mut self.inner;
         py.detach(|| inner.flush()).map_err(os_err)
+    }
+
+    /// `for _ in ov.frames():` comeca e desenha cada quadro sozinho, e para
+    /// quando a janela alvo fecha.
+    fn frames(slf: Py<Self>) -> Frames {
+        Frames { overlay: slf, open: false }
     }
 
     /// (largura, altura) da area do alvo, em pixels.

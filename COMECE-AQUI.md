@@ -7,6 +7,20 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
+### Em andamento: 0.8.0 (nomes revistos)
+
+**Na branch `nomes`**, que parte da `main` (`6101892`). O usuário pediu nomes intuitivos, sem
+abreviar e sem perder velocidade: `read_int32`/`read_float32` (como no numpy), `read_array`
+e `read_many` com o tipo em texto, `scan`/`scan_all`, `follow`, `pk.Process("x.exe")`,
+`alvo.mouse.click`/`alvo.keyboard.press`, `pk.mouse`/`pk.keyboard`, `ov.frames()`,
+`MemoryAccessError`. Os nomes antigos funcionam até a 0.9.0, com `DeprecationWarning`.
+Decisões na seção 2 e na 5.7 do plano; tabela de nomes antigos no fim do `CHEATSHEET.md`.
+
+Testado nesta máquina (wheel release em venv limpo): memória 212/212, entrada 162/162 (sem
+SKIP), overlay 50/50, Rust 9, clippy limpo; leitura de `int32` em ~0,5 µs, igual à 0.7.0.
+Falta, com o ok do usuário: commit/push da branch e CI, versão 0.8.0 nos três arquivos,
+`main`, tag e release.
+
 ### Publicado: 0.7.0 (memória e novas funções de `Input`)
 
 Na `main` (`3b6a4d8`) e no PyPI desde 02/12/2026. API no `CHEATSHEET.md`, decisões na seção
@@ -87,8 +101,8 @@ nada. O `input_test.py` roda no mesmo job do overlay.
 `hold`, `drag_path`, `sequence`, `repeat`, `wait_key`.
 
 **Decisões já fechadas** (não precisa reabrir): nome `peekmem`/`pk`, API em
-inglês com `read_`/`write_` + sufixo de tipo (`read_f32`), scan como
-`aob_scan`. Detalhes e racional na seção 2 do `peekmem-plano.md`.
+inglês com `read_`/`write_` e nomes por extenso (`read_int32`, `alvo.mouse.click`), revistos
+pelo usuário na 0.8.0. Detalhes e racional na seção 2 do `peekmem-plano.md`.
 
 ---
 
@@ -118,12 +132,12 @@ cd caminho/do/peekmem
 maturin build --release
 pip install --force-reinstall target/wheels/peekmem-<versao>-cp38-abi3-win_amd64.whl
 
-python tests/run_test.py      # memória: 127
-python tests/overlay_test.py  # overlay: 47, precisa de desktop
-python tests/input_test.py    # entrada: 134, precisa de desktop
+python tests/run_test.py      # memória: 212
+python tests/overlay_test.py  # overlay: 50, precisa de desktop
+python tests/input_test.py    # entrada: 162, precisa de desktop
 ```
 
-Resultado esperado do primeiro: `RESULTADO: 127 passaram, 0 falharam`. Os outros dois podem
+Resultado esperado do primeiro: `RESULTADO: 212 passaram, 0 falharam`. Os outros dois podem
 pular casos (SKIP) se o Windows negar o foco.
 
 ### 3. Se der erro
@@ -203,13 +217,13 @@ peekmem/
 │   ├── overlay.rs      <- overlay em Direct2D
 │   ├── input.rs        <- teclado e mouse
 │   ├── window.rs       <- encontrar janelas (overlay e entrada)
-│   └── error.rs        <- peekmem.MemoryError
+│   └── error.rs        <- peekmem.MemoryAccessError e o aviso de nome antigo
 ├── examples/           <- overlay_demo.py, mini_game.py, input_probe.py
 └── tests/
-    ├── run_test.py     <- teste funcional (127 casos)
+    ├── run_test.py     <- teste funcional (212 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
-    ├── overlay_test.py <- overlay: confere pixels na tela (47 casos)
-    ├── input_test.py   <- entrada: confere as mensagens recebidas (134 casos)
+    ├── overlay_test.py <- overlay: confere pixels na tela (50 casos)
+    ├── input_test.py   <- entrada: confere as mensagens recebidas (162 casos)
     └── README.md
 ```
 
