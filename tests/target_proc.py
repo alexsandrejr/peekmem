@@ -23,7 +23,43 @@ many = (ctypes.c_uint64 * 6)(*[0x0F1E2D3C4B5A6978, 0x8796A5B4C3D2E1F0] * 3)
 wbuf = (ctypes.c_uint8 * 64)()
 wide = ctypes.create_unicode_buffer("Olá, 世界")
 
+# entidades (Struct): tres nos de uma lista ligada, num vetor seguido
+class Ent(ctypes.Structure):
+    _fields_ = [("next", ctypes.c_void_p),      # 0
+                ("id", ctypes.c_uint32),        # 8
+                ("hp", ctypes.c_int32),         # 12
+                ("hp_pct", ctypes.c_float),     # 16
+                ("alive", ctypes.c_uint8),      # 20
+                ("pos", ctypes.c_float * 3),    # 24
+                ("name", ctypes.c_char * 16),   # 36
+                ("pname", ctypes.c_char_p),     # 56
+                ("gcc", ctypes.c_size_t * 2),   # 64: letras, tamanho
+                ("msvc", ctypes.c_uint8 * 32)]  # 80: 16 bytes, tamanho, capacidade
+assert ctypes.sizeof(Ent) == 112 and Ent.msvc.offset == 80
+ents = (Ent * 3)()
+keep = []  # textos vivos
+def cstr(b):
+    buf = ctypes.create_string_buffer(b); keep.append(buf); return buf
+for i, (n, hp, owner) in enumerate([(b"Pikachu", 35, b"Ash"), (b"Charmander", 39, b"Professor Carvalho"),
+                                    (b"Bulbasaur", 45, b"Brock")]):
+    e = ents[i]
+    e.next = ctypes.addressof(ents[i + 1]) if i < 2 else 0
+    e.id, e.hp, e.hp_pct, e.alive = 100 + i, hp, hp / 50, i != 1
+    e.pos[:] = [i + 0.5, -i, 2.0 * i]
+    e.name = n
+    e.pname = ctypes.cast(cstr(n.upper()), ctypes.c_char_p)
+    g = cstr(n + b"-gcc")  # o tamanho corta o "-gcc": prova que vale o tamanho, nao o zero
+    e.gcc[0], e.gcc[1] = ctypes.addressof(g), len(n)
+    m = bytearray(32)
+    if len(owner) < 16:  # curta: dentro do objeto
+        m[:len(owner)] = owner; cap = 15
+    else:
+        m[:8] = ctypes.addressof(cstr(owner)).to_bytes(8, "little"); cap = 31
+    m[16:24], m[24:32] = len(owner).to_bytes(8, "little"), cap.to_bytes(8, "little")
+    e.msvc[:] = m
+
 info = {
+    "ents":  ctypes.addressof(ents),
     "pid":   os.getpid(),
     "f32":   ctypes.addressof(f32),
     "i32":   ctypes.addressof(i32),

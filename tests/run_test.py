@@ -1,7 +1,7 @@
 import json, os, struct, subprocess, sys, tempfile, time
 import peekmem as pk
 import warnings
-# nome antigo esquecido no teste vira erro (os antigos sao testados no fim)
+# nenhum aviso de obsoleto deve aparecer
 warnings.simplefilter("error", DeprecationWarning)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -230,7 +230,7 @@ try:
         except ValueError:
             check(f"w2s {name} invalido", "ValueError", "ValueError")
 
-    print("\n-- nomes novos (0.8.0) --")
+    print("\n-- nomes da 0.8.0 --")
     exe = os.path.basename(sys.executable)
     check("Process pelo nome", pk.Process(exe).is_alive, True)
     check("read_matrix4", p.read_matrix4(a["arr"]), [float(i) for i in range(16)])
@@ -258,43 +258,98 @@ try:
         except ValueError as e:
             check(name, "ValueError", "ValueError"); print(f"        -> {e}")
 
-    print("\n-- nomes antigos ainda funcionam (com aviso) --")
-    def old(name, fn, want):
-        """Nome antigo: mesmo resultado, com DeprecationWarning."""
-        with warnings.catch_warnings(record=True) as ws:
-            warnings.simplefilter("always")
-            res = fn()
-        warned = any(issubclass(x.category, DeprecationWarning) and "0.9.0" in str(x.message) for x in ws)
-        check(name, (res, warned), (want, True))
-    for t, new in [("i8", "int8"), ("u8", "uint8"), ("i16", "int16"), ("u16", "uint16"), ("i32", "int32"),
-                   ("u32", "uint32"), ("i64", "int64"), ("u64", "uint64"), ("f32", "float32"), ("f64", "float64")]:
-        old(f"write_{t}", lambda: (getattr(p, f"write_{t}")(w, 7), getattr(p, f"read_{new}")(w))[1], 7)
-        old(f"read_{t}", lambda: getattr(p, f"read_{t}")(w), 7)
-        if t not in ("i8", "u8"):
-            old(f"read_array_{t}", lambda: getattr(p, f"read_array_{t}")(w, 1), [7])
-            old(f"read_batch_{t}", lambda: getattr(p, f"read_batch_{t}")([w, w]), [7, 7])
-    old("read_batch", lambda: p.read_batch([w], 2), p.read_many([w], "bytes", 2))
-    old("write_batch", lambda: (p.write_batch([(w, b"hi")]), p.read_bytes(w, 2))[1], b"hi")
-    old("read_ptr", lambda: p.read_ptr(w), p.read_pointer(w))
-    old("read_ptr32", lambda: p.read_ptr32(w), p.read_pointer32(w))
-    old("write_vec3", lambda: (p.write_vec3(w, (1.0, 2.0, 3.0)), p.read_vector3(w))[1], (1.0, 2.0, 3.0))
-    old("read_vec3", lambda: p.read_vec3(w), (1.0, 2.0, 3.0))
-    old("read_mat4", lambda: p.read_mat4(a["arr"]), p.read_matrix4(a["arr"]))
-    old("write_wstring", lambda: (p.write_wstring(w, "Oi"), p.read_string(w, 8, "utf-16"))[1], "Oi")
-    old("read_wstring", lambda: p.read_wstring(a["wide"], 3), "Olá")
-    old("read_string(max=)", lambda: p.read_string(a["text"], max=4), "PEEK")
-    old("read_ptr_chain", lambda: p.read_ptr_chain(a["chain"], [0, 0, 0]), p.follow(a["chain"], [0, 0, 0]))
-    old("read_ptr_chain32", lambda: p.read_ptr_chain32(a["chain"], []), a["chain"])
-    old("list_modules", lambda: p.list_modules(), p.modules())
-    old("aob_scan", lambda: p.aob_scan("AA BB CC", a["patt"], 64), a["patt"] + 1)
-    old("aob_scan_all", lambda: p.aob_scan_all("AA BB CC", a["patt"], 64), [a["patt"] + 1])
-    old("aob_scan_module", lambda: p.aob_scan_module(MODULE, hexa(magic)), base)
-    old("aob_scan_module_all", lambda: p.aob_scan_module_all(MODULE, hexa(magic)), allmod)
-    old("aob_scan_regions", lambda: p.aob_scan_regions(SIG, "rw-"), a["sig"])
-    old("aob_scan_regions_all", lambda: p.aob_scan_regions_all(MANY), copies)
-    old("Process.from_name", lambda: type(pk.Process.from_name(exe)), pk.Process)
-    old("open_process", lambda: type(pk.open_process(exe)), pk.Process)
-    old("pk.MemoryError", lambda: pk.MemoryError, pk.MemoryAccessError)
+    print("\n-- entidades (Struct) --")
+    E = a["ents"]
+    S = pk.Struct({"next": (0, "pointer"), "id": (8, "uint32"), "hp": (12, "int32"),
+                   "hp_pct": (16, "float32"), "alive": (20, "bool"), "pos": (24, "vector3"),
+                   "name": (36, "string", 16), "pname": (56, "pointer_string"),
+                   "gcc": (64, "gcc_string"), "dono": (80, "msvc_string")})
+    check("Struct len/names", (len(S), S.names[:3]), (10, ["next", "id", "hp"]))
+    e0 = p.read_struct(E, S)
+    check("read_struct", {k: e0[k] for k in ("id", "hp", "alive", "pos", "name", "pname", "gcc", "dono")},
+          {"id": 100, "hp": 35, "alive": True, "pos": (0.5, 0.0, 0.0), "name": "Pikachu",
+           "pname": "PIKACHU", "gcc": "Pikachu", "dono": "Ash"})
+    check("read_struct float32/_address", (round(e0["hp_pct"], 2), e0["_address"], e0["next"]), (0.7, E, E + 112))
+    names = lambda ds: [d and d["name"] for d in ds]
+    check("read_structs", names(p.read_structs([E + 224, E, E + 112], S)), ["Bulbasaur", "Pikachu", "Charmander"])
+    check("msvc_string longa", p.read_struct(E + 112, S)["dono"], "Professor Carvalho")
+    check("read_structs skip", names(p.read_structs([E, 0x10, E + 224], S, errors="skip")), ["Pikachu", None, "Bulbasaur"])
+    arr = p.read_struct_array(E, S, 3, 112)
+    check("read_struct_array", ([d["id"] for d in arr], arr[2]["_address"]), ([100, 101, 102], E + 224))
+    check("read_struct_array 0", p.read_struct_array(E, S, 0, 112), [])
+    check("walk", names(p.walk(E, S, "next")), ["Pikachu", "Charmander", "Bulbasaur"])
+    check("walk limit/end", (names(p.walk(E, S, "next", limit=2)), names(p.walk(E, S, "next", end=E + 224))),
+          (["Pikachu", "Charmander"], ["Pikachu", "Charmander"]))
+    # campos fora de ordem e com buraco no comeco: o mapa nao precisa comecar no 0
+    small = pk.Struct({"hp": (12, "int32"), "id": (8, "uint32"), "raw": (36, "bytes", 4), "c": (36, "uint8")})
+    check("Struct parcial", p.read_struct(E + 112, small), {"hp": 39, "id": 101, "raw": b"Char", "c": 67, "_address": E + 112})
+    check("Struct latin-1", p.read_struct(a["text"], pk.Struct({"t": (0, "string", 8)}, encoding="latin-1"))["t"], "PEEKMEM_")
+    check("Struct utf-16", p.read_struct(a["wide"], pk.Struct({"t": (0, "string", 16)}, encoding="utf-16"))["t"], "Olá, 世界")
+    ps = pk.Struct({"p": (56, "pointer_string", 4)})
+    check("pointer_string max", p.read_struct(E, ps)["p"], "PIKA")
+
+    p.write_struct(E + 224, S, hp=-7, hp_pct=0.25, alive=False, pos=(1.0, 2.0, 3.0), name="Venusaur", id=7)
+    e2 = p.read_struct(E + 224, S)
+    check("write_struct", (e2["hp"], e2["hp_pct"], e2["alive"], e2["pos"], e2["name"], e2["id"], e2["gcc"]),
+          (-7, 0.25, False, (1.0, 2.0, 3.0), "Venusaur", 7, "Bulbasaur"))
+    p.write_struct(E + 224, S, next=E)  # vira um anel: walk para ao voltar ao primeiro
+    check("walk anel", names(p.walk(E, S, "next")), ["Pikachu", "Charmander", "Venusaur"])
+    check("walk anel do meio", names(p.walk(E + 112, S, "next")), ["Charmander", "Venusaur", "Pikachu"])
+    p.write_struct(E + 224, S, next=0x10)  # aponta pro nada
+    check("walk errors=stop", names(p.walk(E, S, "next", errors="stop")), ["Pikachu", "Charmander", "Venusaur"])
+    try:
+        p.walk(E, S, "next"); check("walk invalido", "sem excecao", "MemoryAccessError")
+    except pk.MemoryAccessError:
+        check("walk invalido", "MemoryAccessError", "MemoryAccessError")
+    p.write_struct(E + 224, S, next=0)
+    before = p.read_bytes(E, 112)
+    for name, fn in [("Struct vazio", lambda: pk.Struct({})),
+                     ("Struct tipo", lambda: pk.Struct({"a": (0, "int")})),
+                     ("Struct string sem tamanho", lambda: pk.Struct({"a": (0, "string")})),
+                     ("Struct int com tamanho", lambda: pk.Struct({"a": (0, "int32", 4)})),
+                     ("Struct formato", lambda: pk.Struct({"a": 4})),
+                     ("Struct _address", lambda: pk.Struct({"_address": (0, "int32")})),
+                     ("Struct encoding", lambda: pk.Struct({"a": (0, "int32")}, encoding="ascii")),
+                     ("write campo inexistente", lambda: p.write_struct(E, S, hp=1, mana=2)),
+                     ("write string longa", lambda: p.write_struct(E, S, hp=1, name="x" * 16)),
+                     ("write pointer_string", lambda: p.write_struct(E, S, pname="x")),
+                     ("write sem campos", lambda: p.write_struct(E, S)),
+                     ("write bytes tamanho", lambda: p.write_struct(E, small, raw=b"abc")),
+                     ("walk next nao ponteiro", lambda: p.walk(E, S, "hp")),
+                     ("walk next inexistente", lambda: p.walk(E, S, "prox")),
+                     ("read_structs errors", lambda: p.read_structs([E], S, errors="x")),
+                     ("stride 0", lambda: p.read_struct_array(E, S, 2, 0))]:
+        try:
+            fn(); check(name, "sem excecao", "ValueError")
+        except ValueError as e:
+            check(name, "ValueError", "ValueError"); print(f"        -> {e}")
+    check("write recusado nao escreve", p.read_bytes(E, 112) == before, True)
+    for name, fn in [("read_struct invalido", lambda: p.read_struct(0x10, S)),
+                     ("read_structs c/ invalido", lambda: p.read_structs([E, 0x10], S)),
+                     ("struct_array overflow", lambda: p.read_struct_array(E, S, 2**60, 2**10)),
+                     ("struct_array gigante", lambda: p.read_struct_array(E, S, 2**40, 112)),
+                     ("read_struct gigante", lambda: p.read_struct(E, pk.Struct({"b": (0, "bytes", 2**39)}))),
+                     ("pointer_string gigante", lambda: p.read_struct(E, pk.Struct({"p": (56, "pointer_string", 2**39)}))),
+                     ("read_structs gigante", lambda: p.read_structs([E], pk.Struct({"b": (0, "bytes", 2**39)}))),
+                     ("write_struct invalido", lambda: p.write_struct(0x10, S, hp=1))]:
+        try:
+            fn(); check(name, "sem excecao", "MemoryAccessError")
+        except pk.MemoryAccessError as e:
+            check(name, "MemoryAccessError", "MemoryAccessError"); print(f"        -> {e}")
+
+    print("\n-- nomes antigos sairam na 0.9.0 --")
+    gone = ([f"read_{t}" for t in ("i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "ptr", "ptr32",
+                                     "vec3", "mat4", "wstring", "batch", "ptr_chain", "ptr_chain32", "array_f32", "batch_i32")]
+            + ["write_i32", "write_f32", "write_vec3", "write_wstring", "write_batch", "list_modules", "aob_scan",
+               "aob_scan_all", "aob_scan_module", "aob_scan_module_all", "aob_scan_regions", "aob_scan_regions_all",
+               "from_name"])
+    check("Process sem nomes antigos", [n for n in gone if hasattr(p, n)], [])
+    check("pk sem nomes antigos", [n for n in ("open_process", "MemoryError", "key_pressed", "wait_key", "mouse_pos")
+                                   if hasattr(pk, n)], [])
+    try:
+        p.read_string(a["text"], max=4); check("read_string(max=)", "sem excecao", "TypeError")
+    except TypeError:
+        check("read_string(max=)", "TypeError", "TypeError")
 
     print("\n-- erros nao sao silenciosos --")
     for name, fn in [("endereco invalido", lambda: p.read_int32(0x10)),

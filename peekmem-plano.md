@@ -40,7 +40,7 @@ português. Regra da 0.8.0: nomes por extenso, que se entendem ao bater o olho.
 
 Racional: o tamanho continua no nome (ler com o tamanho errado não dá erro, só um
 número sem sentido), mas sem abreviação; `read`/`write` é imediato pra qualquer dev.
-Os nomes antigos funcionam até a 0.9.0, com `DeprecationWarning`.
+Os nomes antigos funcionaram com `DeprecationWarning` na 0.8.0 e saíram na 0.9.0.
 
 ### Arquitetura
 
@@ -70,7 +70,7 @@ APIs usadas por plataforma:
 
 ## 3. API implementada
 
-Lista completa no `CHEATSHEET.md`. Resumo da 0.8.0:
+Lista completa no `CHEATSHEET.md`. Resumo da 0.9.0:
 
 ```python
 import peekmem as pk
@@ -93,6 +93,14 @@ proc.read_vector3(addr); proc.write_vector3(addr, (x, y, z)); proc.read_matrix4(
 proc.read_string(addr, max_len=64, encoding="utf-8")   # ou "utf-16"
 proc.write_string(addr, "texto", nul=True, encoding="utf-8")
 proc.follow(base, [0x18, 0x40, 0x8]); proc.follow32(base, [..])
+
+# entidades (0.9.0)
+S = pk.Struct({"hp": (0x10, "int32"), "name": (0x30, "string", 32), "next": (0, "pointer")})
+proc.read_struct(addr, S)                    # -> dict, com "_address"
+proc.read_structs([a1, a2], S, errors="skip")  # None no que falhar
+proc.read_struct_array(addr, S, count, stride)
+proc.walk(first, S, "next", limit=10000, end=None, errors="raise"|"stop")
+proc.write_struct(addr, S, hp=100)
 
 # scan: modulo, faixa ou memoria toda (com prot)
 proc.scan(pattern, "client.dll"); proc.scan(pattern, start=a, size=n); proc.scan(pattern, prot="rw-")
@@ -254,6 +262,33 @@ seção 2 (Nomenclatura). Detalhes:
 - `ov.frames()` devolve o próprio overlay a cada volta; o quadro em que se sai com `break`
   não é desenhado. `begin`/`end` continuam, sem aviso.
 - `read_many`/`read_array` sempre devolvem lista (com `uint8` também, não `bytes`).
+
+### 5.8 Entidades: `pk.Struct`, 0.9.0 (2026-12-02)
+
+Pedido do usuário: ler uma lista de entidades (vida, porcentagem, nome...) de forma rápida,
+num formato que sirva para vários jogos. Estudado no pxg-bot (PXG, 32 bits): lá as criaturas
+ficam num `unordered_map` do GCC, que é percorrido como lista ligada (nó +0 próximo, +8 a
+criatura), e os nomes são `std::string` do GCC. Outros jogos usam vetor seguido ou lista de
+ponteiros. Decidido com o usuário:
+- O mapa é `pk.Struct({nome: (offset, tipo[, tamanho])})`, conferido na criação. O resultado
+  é um `dict` com `"_address"` (o usuário escolheu dict).
+- Quatro formas de achar as entidades: `read_struct`, `read_structs` (lista de ponteiros,
+  `errors="skip"`), `read_struct_array` (vetor) e `walk` (lista ligada, no Rust).
+- Texto: `"string"` dentro do objeto (tamanho obrigatório), `"pointer_string"` (`char*`),
+  `"gcc_string"` (ponteiro, tamanho) e `"msvc_string"` (16 bytes, tamanho, capacidade; curto
+  quando capacidade < 16/bytes por caractere). Com ponteiro, segue o alvo (4 ou 8 bytes):
+  `is_64bit` agora fica em cache (`OnceLock`).
+- `write_struct` entra na primeira versão (decisão do usuário): confere tudo antes, junta
+  campos colados numa escrita. Texto com ponteiro não é escrito (ValueError).
+- Fica para depois: campo que é ponteiro para outra `Struct` (entidade dentro de entidade).
+- Cada objeto: uma leitura do menor offset ao fim do último campo. `walk` para no 0, ao voltar
+  ao primeiro (anel) ou ao próprio nó, em `end` ou em `limit` (padrão 10000).
+- Na mesma versão saíram os nomes antigos da 0.7.0 (decisão do usuário).
+- Toda alocação com tamanho vindo do usuário ou da memória usa `zeroed` (erro em vez de abortar).
+- Medido no próprio processo (7 campos): `read_struct` 1,2 µs, igual a `read_bytes` +
+  `struct.unpack` e 3x mais rápido que um read por campo; 200 entidades: `read_structs`
+  120 µs contra 254 µs do loop em Python, `walk` 203 µs contra 267 µs. Num processo
+  externo cada syscall custa mais, então juntar leituras ganha mais.
 
 ---
 

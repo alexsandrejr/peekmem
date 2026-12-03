@@ -29,7 +29,6 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::error::deprecated;
 use crate::window::{self, DpiScope, Target};
 
 /// Quanto esperar por uma janela no metodo `message`.
@@ -1689,20 +1688,8 @@ impl Input {
                 out.push(Step::Call(keyboard.getattr("press")?, args, kwargs("keyboard.press")?));
             } else if let Ok(call) = step.cast::<PyTuple>() {
                 let given = call.get_item(0).and_then(|n| n.extract::<String>()).unwrap_or_default();
-                let mut args = call.get_slice(1, call.len());
-                let mut name = given.as_str();
-                if let Some(&(old, new)) = OLD_STEPS.iter().find(|(old, _)| *old == given) {
-                    deprecated(py, &format!("the step name {old:?}"), &format!("{new:?}"))?;
-                    if old == "drag" && args.len() >= 4 {
-                        // (x1, y1, x2, y2, ...) -> ((x1, y1), (x2, y2), ...)
-                        let start = PyTuple::new(py, [args.get_item(0)?, args.get_item(1)?])?;
-                        let end = PyTuple::new(py, [args.get_item(2)?, args.get_item(3)?])?;
-                        let mut items = vec![start.into_any(), end.into_any()];
-                        items.extend(args.iter().skip(4));
-                        args = PyTuple::new(py, items)?;
-                    }
-                    name = new;
-                }
+                let args = call.get_slice(1, call.len());
+                let name = given.as_str();
                 let Some((obj, attr)) = name.split_once('.').filter(|_| STEP_CALLS.contains(&name)) else {
                     return Err(bad(format!("unknown step {step}: use {}", STEP_CALLS.join(", "))));
                 };
@@ -1744,14 +1731,6 @@ const STEP_CALLS: &[&str] = &[
     "keyboard.press", "keyboard.down", "keyboard.up", "keyboard.write", "mouse.click",
     "mouse.down", "mouse.up", "mouse.move", "mouse.move_by", "mouse.drag", "mouse.drag_path",
     "mouse.scroll",
-];
-
-/// Nomes de passo da 0.7.0 (saem na 0.9.0).
-const OLD_STEPS: &[(&str, &str)] = &[
-    ("press", "keyboard.press"), ("key_down", "keyboard.down"), ("key_up", "keyboard.up"),
-    ("write", "keyboard.write"), ("click", "mouse.click"), ("mouse_down", "mouse.down"),
-    ("mouse_up", "mouse.up"), ("move_to", "mouse.move"), ("move_rel", "mouse.move_by"),
-    ("drag", "mouse.drag"), ("drag_path", "mouse.drag_path"), ("scroll", "mouse.scroll"),
 ];
 
 enum Step<'py> {
@@ -1934,137 +1913,6 @@ impl Input {
     fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, PyTuple>) -> PyResult<()> {
         self.release_all(py)
     }
-
-    // ------------------------------------ nomes antigos (saem na 0.9.0) ---
-
-    #[getter]
-    fn is_foreground(&self, py: Python<'_>) -> PyResult<bool> {
-        deprecated(py, "Input.is_foreground", "Input.is_focused")?;
-        self.core.is_focused()
-    }
-
-    #[pyo3(signature = (timeout = 1.0))]
-    fn activate(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
-        deprecated(py, "Input.activate()", "Input.focus()")?;
-        self.core.focus(py, timeout)
-    }
-
-    #[pyo3(signature = (key, hold = 0.06, method = None, gap = 0.0))]
-    fn press(&self, py: Python<'_>, key: KeySpec, hold: f64, method: Option<&str>, gap: f64) -> PyResult<()> {
-        deprecated(py, "Input.press()", "Input.keyboard.press()")?;
-        self.core.press(py, key, hold, method, gap)
-    }
-
-    #[pyo3(signature = (key, method = None))]
-    fn hold(slf: &Bound<'_, Self>, key: KeySpec, method: Option<&str>) -> PyResult<Hold> {
-        deprecated(slf.py(), "Input.hold()", "Input.keyboard.hold()")?;
-        slf.get().core.hold(key, method, slf.clone().into_any().unbind())
-    }
-
-    #[pyo3(signature = (key, method = None))]
-    fn key_down(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
-        deprecated(py, "Input.key_down()", "Input.keyboard.down()")?;
-        self.core.key_down(py, key, method)
-    }
-
-    #[pyo3(signature = (key, method = None))]
-    fn key_up(&self, py: Python<'_>, key: KeySpec, method: Option<&str>) -> PyResult<()> {
-        deprecated(py, "Input.key_up()", "Input.keyboard.up()")?;
-        self.core.key_up(py, key, method)
-    }
-
-    #[pyo3(signature = (text, interval = 0.0, mode = "char", method = None))]
-    fn write(&self, py: Python<'_>, text: &str, interval: f64, mode: &str, method: Option<&str>) -> PyResult<()> {
-        deprecated(py, "Input.write()", "Input.keyboard.write()")?;
-        self.core.write(py, text, interval, mode, method)
-    }
-
-    #[pyo3(signature = (x, y, duration = 0.0, method = None))]
-    fn move_to(&self, py: Python<'_>, x: f64, y: f64, duration: f64, method: Option<&str>) -> PyResult<()> {
-        deprecated(py, "Input.move_to()", "Input.mouse.move()")?;
-        self.core.move_to(py, x, y, duration, method)
-    }
-
-    #[pyo3(signature = (dx, dy, duration = 0.0))]
-    fn move_rel(&self, py: Python<'_>, dx: i32, dy: i32, duration: f64) -> PyResult<()> {
-        deprecated(py, "Input.move_rel()", "Input.mouse.move_by()")?;
-        self.core.move_by(py, dx, dy, duration)
-    }
-
-    #[pyo3(signature = (x = None, y = None, button = "left", count = 1, hold = 0.06, interval = 0.06, method = None))]
-    #[allow(clippy::too_many_arguments)]
-    fn click(
-        &self,
-        py: Python<'_>,
-        x: Option<f64>,
-        y: Option<f64>,
-        button: &str,
-        count: u32,
-        hold: f64,
-        interval: f64,
-        method: Option<&str>,
-    ) -> PyResult<()> {
-        deprecated(py, "Input.click()", "Input.mouse.click()")?;
-        self.core.click(py, x, y, button, count, hold, interval, method)
-    }
-
-    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
-    fn mouse_down(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
-        deprecated(py, "Input.mouse_down()", "Input.mouse.down()")?;
-        self.core.button_down(py, x, y, button, method)
-    }
-
-    #[pyo3(signature = (x = None, y = None, button = "left", method = None))]
-    fn mouse_up(&self, py: Python<'_>, x: Option<f64>, y: Option<f64>, button: &str, method: Option<&str>) -> PyResult<()> {
-        deprecated(py, "Input.mouse_up()", "Input.mouse.up()")?;
-        self.core.button_up(py, x, y, button, method)
-    }
-
-    #[pyo3(signature = (x1, y1, x2, y2, button = "left", duration = 0.2, hold = 0.06, method = None))]
-    #[allow(clippy::too_many_arguments)]
-    fn drag(
-        &self,
-        py: Python<'_>,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        button: &str,
-        duration: f64,
-        hold: f64,
-        method: Option<&str>,
-    ) -> PyResult<()> {
-        deprecated(py, "Input.drag(x1, y1, x2, y2)", "Input.mouse.drag((x1, y1), (x2, y2))")?;
-        self.core.drag(py, vec![(x1, y1), (x2, y2)], button, duration, hold, method)
-    }
-
-    #[pyo3(signature = (points, button = "left", duration = 0.2, hold = 0.06, method = None))]
-    fn drag_path(
-        &self,
-        py: Python<'_>,
-        points: Vec<(f64, f64)>,
-        button: &str,
-        duration: f64,
-        hold: f64,
-        method: Option<&str>,
-    ) -> PyResult<()> {
-        deprecated(py, "Input.drag_path()", "Input.mouse.drag_path()")?;
-        self.core.drag(py, points, button, duration, hold, method)
-    }
-
-    #[pyo3(signature = (amount, x = None, y = None, horizontal = false, method = None))]
-    fn scroll(
-        &self,
-        py: Python<'_>,
-        amount: f64,
-        x: Option<f64>,
-        y: Option<f64>,
-        horizontal: bool,
-        method: Option<&str>,
-    ) -> PyResult<()> {
-        deprecated(py, "Input.scroll()", "Input.mouse.scroll()")?;
-        self.core.scroll(py, amount, x, y, horizontal, method)
-    }
 }
 
 /// Codigos virtuais do combo, ou do botao do mouse ("mouse_left").
@@ -2076,28 +1924,6 @@ fn real_vks(spec: &KeySpec) -> PyResult<Vec<u16>> {
     }
     let hkl = unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None)) };
     Ok(resolve(spec, hkl)?.iter().map(|k| k.vk).collect())
-}
-
-/// Nome antigo de `keyboard.is_pressed` / `mouse.is_pressed`.
-#[pyfunction]
-fn key_pressed(py: Python<'_>, key: KeySpec) -> PyResult<bool> {
-    deprecated(py, "key_pressed()", "keyboard.is_pressed() or mouse.is_pressed()")?;
-    Ok(is_down(&real_vks(&key)?))
-}
-
-/// Nome antigo de `keyboard.wait` / `mouse.wait`.
-#[pyfunction]
-#[pyo3(signature = (key, timeout = None))]
-fn wait_key(py: Python<'_>, key: KeySpec, timeout: Option<f64>) -> PyResult<bool> {
-    deprecated(py, "wait_key()", "keyboard.wait() or mouse.wait()")?;
-    wait_vks(py, real_vks(&key)?, timeout)
-}
-
-/// Nome antigo de `mouse.position`.
-#[pyfunction]
-fn mouse_pos(py: Python<'_>) -> PyResult<(i32, i32)> {
-    deprecated(py, "mouse_pos()", "mouse.position")?;
-    cursor_pos().map(|p| (p.x, p.y))
 }
 
 /// Janelas visiveis, ou os controles dentro de `parent`: (hwnd, pid, classe, titulo).
@@ -2127,9 +1953,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let system = Input::create(py, None, None, None, false, true)?;
     m.add("mouse", system.mouse)?;
     m.add("keyboard", system.keyboard)?;
-    m.add_function(wrap_pyfunction!(key_pressed, m)?)?;
-    m.add_function(wrap_pyfunction!(wait_key, m)?)?;
-    m.add_function(wrap_pyfunction!(mouse_pos, m)?)?;
     m.add_function(wrap_pyfunction!(list_windows, m)?)?;
     py.import("atexit")?
         .call_method1("register", (wrap_pyfunction!(release_all_inputs, m)?,))?;

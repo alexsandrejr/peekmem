@@ -6,7 +6,7 @@ import ctypes, subprocess, sys, threading, time
 from ctypes import wintypes as wt
 import warnings
 import peekmem as pk
-# nome antigo esquecido no teste vira erro (os antigos sao testados no fim)
+# nenhum aviso de obsoleto deve aparecer
 warnings.simplefilter("error", DeprecationWarning)
 
 TITLE = "peekmem input target"
@@ -408,32 +408,11 @@ try:
         check("send: hold solta", pk.keyboard.is_pressed("shift"), False)
         raises("clique real fora do alvo", RuntimeError, lambda: real.mouse.click(-150, 50), "under the cursor")
 
-    print("— nomes antigos ainda funcionam (com aviso) —")
-    def old(name, fn, want):
-        """Nome antigo: mesmo resultado, com DeprecationWarning."""
-        with warnings.catch_warnings(record=True) as ws:
-            warnings.simplefilter("always")
-            res = fn()
-        warned = any(issubclass(x.category, DeprecationWarning) and "0.9.0" in str(x.message) for x in ws)
-        check(name, (res, warned), (want, True))
-    old("press", lambda: keys(got(lambda: inp.press("f5"))), [(KD, 116), (KU, 116)])
-    old("key_down/key_up", lambda: keys(got(lambda: (inp.key_down("f5"), inp.key_up("f5")))), [(KD, 116), (KU, 116)])
-    def old_hold():
-        with inp.hold("shift") as same: same.press("f5")
-    old("hold", lambda: keys(got(old_hold)), [(KD, 16), (KD, 116), (KU, 116), (KU, 16)])
-    old("write", lambda: [r[2] for r in got(lambda: inp.write("x"))], ["120"])
-    old("click", lambda: [int(r[1], 16) for r in got(lambda: inp.click(100, 50))], [MOVE, LD, LU])
-    old("mouse_down/up", lambda: [int(r[1], 16) for r in got(lambda: (inp.mouse_down(100, 50), inp.mouse_up()), "0x200")], [LD, LU])
-    old("move_to", lambda: [int(r[1], 16) for r in got(lambda: inp.move_to(10, 10))], [MOVE])
-    old("drag", lambda: [int(r[1], 16) for r in got(lambda: inp.drag(100, 50, 300, 150, duration=0.05), "0x200")], [LD, LU])
-    old("drag_path", lambda: [int(r[1], 16) for r in got(lambda: inp.drag_path([(1, 1), (5, 5)], duration=0), "0x200")], [LD, LU])
-    old("scroll", lambda: [int(r[1], 16) for r in got(lambda: inp.scroll(1, 100, 50), "0x200")], [0x20A])
-    old("passo antigo", lambda: [int(r[1], 16) for r in got(lambda: inp.sequence([("click", 100, 50)]), "0x200")], [LD, LU])
-    old("passo antigo drag", lambda: [int(r[1], 16) for r in got(lambda: inp.sequence([("drag", 100, 50, 300, 150, "left", 0.05)]), "0x200")], [LD, LU])
-    old("is_foreground", lambda: inp.is_foreground, inp.is_focused)
-    old("key_pressed", lambda: pk.key_pressed("f24"), False)
-    old("wait_key", lambda: pk.wait_key("f24", timeout=0.05), False)
-    old("mouse_pos", lambda: pk.mouse_pos(), pk.mouse.position)
+    print("— nomes antigos sairam na 0.9.0 —")
+    gone = ["press", "key_down", "key_up", "hold", "write", "click", "mouse_down", "mouse_up", "move_to",
+            "move_rel", "drag", "drag_path", "scroll", "activate", "is_foreground"]
+    check("Input sem nomes antigos", [n for n in gone if hasattr(inp, n)], [])
+    raises("passo antigo", ValueError, lambda: inp.sequence([("click", 100, 50)]), "unknown step")
 
     print("— erros —")
     raises("drag_path curto", ValueError, lambda: inp.mouse.drag_path([(1, 1)]), "2 points")

@@ -1,15 +1,14 @@
-# peekmem 0.8.0: todas as funções
+# peekmem 0.9.0: todas as funções
 
 | Seção | Para quê |
 |---|---|
 | [Comece por aqui](#comece-por-aqui) | Um exemplo de cada parte |
 | [Funções gerais](#funções-gerais) · `pk.` | Processos, janelas, posição 3D na tela |
-| [Memória](#memória) · `proc.` | [Números](#números) · [Texto](#texto) · [Vários de uma vez](#vários-de-uma-vez) · [Ponteiros](#ponteiros) · [Módulos](#módulos-e-regiões) · [Proteção](#proteção-e-memória-nova) · [Procurar bytes](#procurar-um-padrão-de-bytes) |
+| [Memória](#memória) · `proc.` | [Números](#números) · [Texto](#texto) · [Vários de uma vez](#vários-de-uma-vez) · [Entidades](#entidades) · [Ponteiros](#ponteiros) · [Módulos](#módulos-e-regiões) · [Proteção](#proteção-e-memória-nova) · [Procurar bytes](#procurar-um-padrão-de-bytes) |
 | [Overlay](#overlay) · `ov.` | Desenhar por cima de uma janela |
 | [Teclado e mouse](#teclado-e-mouse) · `jogo.mouse` `jogo.keyboard` | [Qual método usar](#qual-método-usar) · [Mouse](#mouse) · [Teclado](#teclado) · [Sequências](#sequências-e-repetição) |
 | [Nomes das teclas](#nomes-das-teclas) | O que escrever em `key` |
 | [Erros](#erros) | O que cada função pode levantar |
-| [Nomes antigos](#nomes-antigos) | O nome da 0.7.0 e o novo |
 
 **Como ler:** em `rect(x, y, w, h, color, thickness=1.0)`, os parâmetros com `=` são opcionais
 e têm esse valor se você omitir. Tempos são em segundos, posições na tela em pixels, e `hwnd` é o
@@ -50,7 +49,7 @@ pk.mouse.position               # (x, y) do cursor na tela
 | `pk.list_windows(parent=None)` | Janelas visíveis; com `parent` (um `hwnd`), os controles dentro dela | `[(hwnd, pid, classe, título), ...]` |
 | `pk.mouse` | O mouse do Windows inteiro ([Mouse](#mouse)) | |
 | `pk.keyboard` | O teclado do Windows inteiro ([Teclado](#teclado)) | |
-| `pk.__version__` | Versão instalada | `"0.8.0"` |
+| `pk.__version__` | Versão instalada | `"0.9.0"` |
 
 ### Posição 3D na tela
 
@@ -166,6 +165,67 @@ proc.write_many([(base + 0x10, b"\x01"), (base + 0x40, b"\xff")])
 
 > [!WARNING]
 > Em `write_many`, se um item falhar, os anteriores já foram escritos.
+
+### Entidades
+
+Uma entidade (monstro, jogador, item) tem vários campos de tipos diferentes. Descreva onde fica
+cada um uma vez, com `pk.Struct`, e leia todos numa leitura só. Cada resultado é um dicionário
+com os campos e `"_address"`, o endereço do objeto.
+
+```python
+Mob = pk.Struct({
+    "next":  (0x00, "pointer"),         # (offset, tipo)
+    "hp":    (0x10, "int32"),
+    "pos":   (0x20, "vector3"),
+    "name":  (0x30, "string", 32),      # (offset, tipo, tamanho)
+    "title": (0x50, "msvc_string"),
+})
+mob = proc.read_struct(endereco, Mob)  # {"next": ..., "hp": 35, ..., "_address": endereco}
+mob["hp"]
+```
+
+| Função | O que faz |
+|---|---|
+| `pk.Struct(fields, encoding="utf-8")` | O mapa da entidade. `encoding`: `"utf-8"`, `"latin-1"` ou `"utf-16"`. `Mob.names` lista os campos |
+| `read_struct(address, layout)` | Uma entidade |
+| `read_structs(addresses, layout, errors="raise")` | Uma de cada endereço (lista de ponteiros). `errors="skip"`: a que falhar vira `None` |
+| `read_struct_array(address, layout, count, stride)` | `count` seguidas na memória, uma a cada `stride` bytes |
+| `walk(first, layout, next, limit=10000, end=None, errors="raise")` | Lista ligada: lê, segue o campo `next` e repete |
+| `write_struct(address, layout, **values)` | Escreve só os campos dados |
+
+Tipos de campo: os de [números](#números) (`"int32"`, `"float32"`...), `"bool"`, `"pointer"`,
+`"pointer32"`, `"vector3"`, `("bytes", n)` e quatro de texto:
+
+| Tipo | Onde está o texto | Tamanho |
+|---|---|---|
+| `"string"` | Dentro do objeto (`char nome[32]`) | Obrigatório: espaço reservado |
+| `"pointer_string"` | Num ponteiro (`char*`), até o zero | Opcional: máximo, padrão 256 |
+| `"gcc_string"` | `std::string` de jogo feito com GCC/MinGW | Opcional: máximo, padrão 256 |
+| `"msvc_string"` | `std::string` de jogo feito com Visual Studio | Opcional: máximo, padrão 256 |
+
+Os tipos de texto com ponteiro se ajustam sozinhos a programas de 32 e 64 bits.
+
+```python
+# lista de ponteiros: o jogo guarda o endereço de cada mob
+mobs = proc.read_structs(proc.read_array(lista, "pointer", 50), Mob, errors="skip")
+
+# vetor: os mobs estão seguidos, 0x200 bytes cada
+mobs = proc.read_struct_array(primeiro, Mob, 50, 0x200)
+
+# lista ligada: cada mob aponta para o próximo
+mobs = proc.walk(primeiro, Mob, "next")
+vivos = [m["name"] for m in mobs if m["hp"] > 0]
+
+proc.write_struct(mob["_address"], Mob, hp=100, pos=(10.0, 0.0, 5.0))
+```
+
+`walk` para no ponteiro 0, quando volta ao primeiro (lista em anel), no endereço `end` ou depois
+de `limit` objetos. Com `errors="stop"`, um ponteiro inválido encerra a lista sem erro.
+
+> [!NOTE]
+> `write_struct` confere todos os campos antes de escrever qualquer um. Ele escreve números,
+> `bool`, ponteiros, `vector3`, `bytes` e `"string"` (o texto precisa caber com o zero final).
+> Os outros textos moram fora do objeto: escreva as letras com `write_string` no ponteiro.
 
 ### Ponteiros
 
@@ -534,40 +594,3 @@ try:
 except pk.MemoryAccessError as e:
     print(e)
 ```
-
-## Nomes antigos
-
-Os nomes da 0.7.0 continuam funcionando até a 0.9.0, com um aviso (`DeprecationWarning`) que diz o
-nome novo. O Python mostra o aviso quando a chamada está no script que você roda.
-
-| 0.7.0 | 0.8.0 |
-|---|---|
-| `pk.Process.from_name(name)`, `pk.open_process(name)` | `pk.Process(name)` |
-| `read_i8` `read_u8` `read_i16` ... `read_f32` `read_f64` | `read_int8` `read_uint8` `read_int16` ... `read_float32` `read_float64` |
-| `write_i32(address, v)` e os outros | `write_int32(address, value)` e os outros |
-| `read_ptr` / `read_ptr32` | `read_pointer` / `read_pointer32` |
-| `read_array_f32(address, count)` | `read_array(address, "float32", count)` |
-| `read_batch_f32(addresses)` | `read_many(addresses, "float32")` |
-| `read_batch(addresses, size)` | `read_many(addresses, "bytes", size)` |
-| `write_batch(items)` | `write_many(items)` |
-| `read_vec3` / `write_vec3` / `read_mat4` | `read_vector3` / `write_vector3` / `read_matrix4` |
-| `read_string(address, max=64)` | `read_string(address, max_len=64)` |
-| `read_wstring` / `write_wstring` | `read_string` / `write_string` com `encoding="utf-16"` |
-| `read_ptr_chain` / `read_ptr_chain32` | `follow` / `follow32` |
-| `list_modules()` | `modules()` |
-| `aob_scan(pattern, start, size)` | `scan(pattern, start=start, size=size)` |
-| `aob_scan_module(module, pattern)` | `scan(pattern, module)` |
-| `aob_scan_regions(pattern, prot)` | `scan(pattern, prot=prot)` |
-| `aob_scan_all`, `_module_all`, `_regions_all` | `scan_all`, com os mesmos parâmetros de `scan` |
-| `pk.MemoryError` | `pk.MemoryAccessError` |
-| `ov.begin()` ... `ov.end()` | `for _ in ov.frames():` (`begin` e `end` continuam, sem aviso) |
-| `inp.press` `inp.key_down` `inp.key_up` `inp.hold` `inp.write` | `inp.keyboard.press` `.down` `.up` `.hold` `.write` |
-| `inp.click` `inp.mouse_down` `inp.mouse_up` `inp.scroll` `inp.drag_path` | `inp.mouse.click` `.down` `.up` `.scroll` `.drag_path` |
-| `inp.move_to(x, y)` / `inp.move_rel(dx, dy)` | `inp.mouse.move(x, y)` / `inp.mouse.move_by(dx, dy)` |
-| `inp.drag(x1, y1, x2, y2)` | `inp.mouse.drag((x1, y1), (x2, y2))` |
-| `hold=` em `press` e `click`, `drag` | `hold_time=` |
-| `inp.activate()` / `inp.is_foreground` | `inp.focus()` / `inp.is_focused` |
-| passo `("click", 10, 20)` | passo `("mouse.click", 10, 20)` |
-| `pk.key_pressed(key)` / `pk.wait_key(key)` | `pk.keyboard.is_pressed(key)` / `pk.keyboard.wait(key)` |
-| `pk.key_pressed("mouse_left")` | `pk.mouse.is_pressed("left")` |
-| `pk.mouse_pos()` | `pk.mouse.position` |

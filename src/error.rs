@@ -1,8 +1,5 @@
-use std::ffi::CString;
-
 use pyo3::create_exception;
-use pyo3::exceptions::{PyDeprecationWarning, PyException};
-use pyo3::prelude::*;
+use pyo3::exceptions::PyException;
 
 // Excecao propria: `peekmem.MemoryAccessError` (o nome antigo `MemoryError` se
 // confundia com o do Python, de quando falta RAM).
@@ -39,11 +36,4 @@ pub fn err_msg(msg: impl Into<String>) -> pyo3::PyErr {
 
 fn last_os_error() -> String {
     std::io::Error::last_os_error().to_string()
-}
-
-/// Aviso de nome antigo. Os nomes antigos saem na 0.9.0.
-pub fn deprecated(py: Python<'_>, old: &str, new: &str) -> PyResult<()> {
-    let msg = format!("{old} is deprecated, use {new} (the old name goes away in 0.9.0)");
-    let msg = CString::new(msg).expect("sem NUL");
-    PyErr::warn(py, &py.get_type::<PyDeprecationWarning>(), &msg, 1)
 }

@@ -1,11 +1,10 @@
 """Type stubs do peekmem — dao autocomplete e type-check no PyCharm.
 
-Os nomes antigos (0.7.0) continuam funcionando ate a 0.9.0, com DeprecationWarning,
-mas ficam fora daqui para o autocomplete so mostrar os novos."""
+Os nomes antigos (0.7.0) sairam na 0.9.0."""
 
 import os
-from typing import (Any, Callable, ContextManager, Iterator, List, Literal, Optional, Sequence,
-                    Tuple, Union, overload)
+from typing import (Any, Callable, ContextManager, Dict, Iterator, List, Literal, Mapping,
+                    Optional, Sequence, Tuple, Union, overload)
 
 __version__: str
 
@@ -17,6 +16,25 @@ IntType = Literal["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64"
 FloatType = Literal["float32", "float64"]
 Encoding = Literal["utf-8", "utf-16"]
 Protection = Literal["r--", "rw-", "r-x", "rwx"]
+
+FieldType = Literal["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+                    "float32", "float64", "bool", "pointer", "pointer32", "vector3", "bytes",
+                    "string", "pointer_string", "gcc_string", "msvc_string"]
+
+class Struct:
+    """O mapa de uma entidade: {nome: (offset, tipo)} ou {nome: (offset, tipo, tamanho)}.
+
+    Tamanho: obrigatorio em "bytes" e "string" (texto dentro do objeto); em "pointer_string",
+    "gcc_string" e "msvc_string" e o maximo de caracteres (padrao 256). Os de ponteiro seguem
+    o alvo: 4 bytes num processo de 32 bits, 8 num de 64."""
+    def __init__(self, fields: Mapping[str, Union[Tuple[int, FieldType], Tuple[int, FieldType, int]]],
+                 encoding: Literal["utf-8", "latin-1", "utf-16"] = "utf-8") -> None: ...
+    @property
+    def names(self) -> List[str]: ...
+    def __len__(self) -> int: ...
+
+# cada campo com seu valor, mais "_address": o endereco do objeto
+Entity = Dict[str, Any]
 
 class Process:
     pid: int
@@ -98,6 +116,23 @@ class Process:
     def follow(self, base: int, offsets: Sequence[int]) -> int:
         """Cadeia de ponteiros: le um ponteiro em cada offset menos o ultimo, que so e somado."""
     def follow32(self, base: int, offsets: Sequence[int]) -> int: ...
+
+    # entidades: varios campos de tipos diferentes numa leitura so
+    def read_struct(self, address: int, layout: Struct) -> Entity: ...
+    @overload
+    def read_structs(self, addresses: Sequence[int], layout: Struct,
+                     errors: Literal["raise"] = "raise") -> List[Entity]: ...
+    @overload
+    def read_structs(self, addresses: Sequence[int], layout: Struct,
+                     errors: Literal["skip"]) -> List[Optional[Entity]]:
+        """errors="skip": o endereco que falhar vira None."""
+    def read_struct_array(self, address: int, layout: Struct, count: int, stride: int) -> List[Entity]:
+        """count objetos seguidos, um a cada stride bytes (vetor do jogo)."""
+    def walk(self, first: int, layout: Struct, next: str, *, limit: int = 10000,
+             end: Optional[int] = None, errors: Literal["raise", "stop"] = "raise") -> List[Entity]:
+        """Lista ligada: segue o campo next. Para no 0, ao voltar ao primeiro, em end ou em limit."""
+    def write_struct(self, address: int, layout: Struct, /, **values: Any) -> None:
+        """Escreve so os campos dados: write_struct(addr, S, hp=100, name="Ash")."""
 
     # modulos e regioes
     def module_base(self, name: str) -> int: ...

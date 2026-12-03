@@ -14,10 +14,9 @@ pip install --force-reinstall target/wheels/peekmem-*.whl
 python tests/run_test.py
 ```
 
-Resultado esperado: 212 passaram, 0 falharam.
+Resultado esperado: 201 passaram, 0 falharam.
 
-Os testes usam os nomes da 0.8.0; um nome antigo esquecido vira erro. No fim, cada
-nome antigo é chamado uma vez para conferir que ainda funciona e avisa.
+Os nomes antigos da 0.7.0 saíram na 0.9.0; os testes conferem que não existem mais.
 
 `overlay_test.py` e `input_test.py` precisam de desktop. O de entrada move o cursor e
 toma o foco por alguns segundos.

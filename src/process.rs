@@ -6,25 +6,26 @@
 //!   - scan    : scan / scan_all, com o lugar como parametro
 //!   - idioma  : API e mensagens de erro em ingles
 //!
-//! Os nomes antigos continuam ate a 0.9.0, com DeprecationWarning.
+//! Os nomes antigos (0.7.0) sairam na 0.9.0.
 //!
 //! Todo metodo tipado e wrapper fino sobre `read_pod` / `write_pod`.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
-use crate::error::{deprecated, err_msg};
+use crate::error::err_msg;
 use crate::raw;
 use crate::scan::Pattern;
+use crate::structs::{Reader, Struct};
 
 /// Como `vec![0u8; n]`, mas devolve MemoryAccessError se nao couber: com vec![] um
 /// tamanho gigante derrubaria o interpretador Python inteiro.
-fn zeroed(n: usize) -> PyResult<Vec<u8>> {
+pub(crate) fn zeroed(n: usize) -> PyResult<Vec<u8>> {
     if n == 0 {
         return Ok(Vec::new());
     }
@@ -220,6 +221,8 @@ pub struct Process {
     handle: raw::Handle,
     /// Cache de base address por modulo: evita reenumerar a cada chamada.
     module_cache: Mutex<HashMap<String, usize>>,
+    /// 64 bits? Perguntado ao Windows uma vez so.
+    bits64: OnceLock<bool>,
 }
 
 impl Process {
@@ -315,7 +318,20 @@ impl Process {
             pid,
             handle: raw::open(pid)?,
             module_cache: Mutex::new(HashMap::new()),
+            bits64: OnceLock::new(),
         })
+    }
+
+    fn bits64(&self) -> PyResult<bool> {
+        if let Some(&b) = self.bits64.get() {
+            return Ok(b);
+        }
+        let b = raw::is_64bit(&self.handle)?;
+        Ok(*self.bits64.get_or_init(|| b))
+    }
+
+    fn reader(&self) -> PyResult<Reader<'_>> {
+        Ok(Reader { handle: &self.handle, ptr: if self.bits64()? { 8 } else { 4 } })
     }
 
     pub fn open_name(name: &str) -> PyResult<Self> {
@@ -518,13 +534,95 @@ impl Process {
     /// False = 32 bits: use `read_pointer32` e `follow32`.
     #[getter]
     fn is_64bit(&self) -> PyResult<bool> {
-        raw::is_64bit(&self.handle)
+        self.bits64()
     }
 
     /// Caminho completo do executavel.
     #[getter]
     fn path(&self) -> PyResult<String> {
         raw::path(&self.handle)
+    }
+
+    // ------------------------------------------------- entidades ---
+
+    /// Uma entidade inteira numa leitura: `{campo: valor, ..., "_address": address}`.
+    fn read_struct<'py>(&self, py: Python<'py>, address: usize, layout: &Struct) -> PyResult<Bound<'py, PyDict>> {
+        self.reader()?.read_struct(py, layout, address)
+    }
+
+    /// Varias entidades, juntando as leituras. `errors="skip"`: a que falhar vira None.
+    #[pyo3(signature = (addresses, layout, errors = "raise"))]
+    fn read_structs<'py>(
+        &self,
+        py: Python<'py>,
+        addresses: Vec<usize>,
+        layout: &Struct,
+        errors: &str,
+    ) -> PyResult<Vec<Option<Bound<'py, PyDict>>>> {
+        let skip = match errors {
+            "raise" => false,
+            "skip" => true,
+            _ => return Err(PyValueError::new_err(format!("errors must be \"raise\" or \"skip\", got {errors:?}"))),
+        };
+        self.reader()?.read_structs(py, layout, &addresses, skip)
+    }
+
+    /// `count` entidades seguidas (vetor do jogo), a cada `stride` bytes, numa leitura so.
+    fn read_struct_array<'py>(
+        &self,
+        py: Python<'py>,
+        address: usize,
+        layout: &Struct,
+        count: usize,
+        stride: usize,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        if stride == 0 {
+            return Err(PyValueError::new_err("stride must be above 0"));
+        }
+        self.reader()?.read_struct_array(py, layout, address, count, stride)
+    }
+
+    /// Lista ligada: le o objeto em `first`, segue o ponteiro do campo `next` e
+    /// repete. Para no ponteiro 0, ao voltar ao primeiro, em `end` ou em `limit`.
+    /// `errors="stop"`: uma leitura que falha encerra a lista sem erro.
+    #[pyo3(signature = (first, layout, next, *, limit = 10000, end = None, errors = "raise"))]
+    #[allow(clippy::too_many_arguments)]
+    fn walk<'py>(
+        &self,
+        py: Python<'py>,
+        first: usize,
+        layout: &Struct,
+        next: &str,
+        limit: usize,
+        end: Option<usize>,
+        errors: &str,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let stop = match errors {
+            "raise" => false,
+            "stop" => true,
+            _ => return Err(PyValueError::new_err(format!("errors must be \"raise\" or \"stop\", got {errors:?}"))),
+        };
+        let i = layout.field_index(next)?;
+        if !layout.is_pointer(i) {
+            return Err(PyValueError::new_err(format!("field {next:?} must be \"pointer\" or \"pointer32\"")));
+        }
+        self.reader()?.walk(py, layout, first, i, limit, end, stop)
+    }
+
+    /// Escreve so os campos dados: `write_struct(addr, S, vida=100, nome="Ash")`.
+    /// Confere todos antes de escrever; campos colados viram uma escrita so.
+    #[pyo3(signature = (address, layout, /, **values))]
+    fn write_struct(
+        &self,
+        py: Python<'_>,
+        address: usize,
+        layout: &Struct,
+        values: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        match values {
+            Some(v) if !v.is_empty() => self.reader()?.write_struct(py, layout, address, v),
+            _ => Err(PyValueError::new_err("give the fields to write: write_struct(address, layout, hp=100)")),
+        }
     }
 
     // ------------------------------------------------------ cru ---
@@ -721,24 +819,8 @@ impl Process {
 
     /// Texto terminado em NUL. `encoding`: "utf-8" ou "utf-16". `max_len` conta
     /// bytes em UTF-8 e pares de bytes em UTF-16.
-    #[pyo3(signature = (address, max_len = 64, encoding = "utf-8", *, max = None))]
-    // `max` (nome antigo) fica fora da assinatura que o help() mostra
-    #[pyo3(text_signature = "(self, address, max_len=64, encoding=\"utf-8\")")]
-    fn read_string(
-        &self,
-        py: Python<'_>,
-        address: usize,
-        max_len: usize,
-        encoding: &str,
-        max: Option<usize>,
-    ) -> PyResult<String> {
-        let max_len = match max {
-            Some(m) => {
-                deprecated(py, "read_string(max=...)", "read_string(max_len=...)")?;
-                m
-            }
-            None => max_len,
-        };
+    #[pyo3(signature = (address, max_len = 64, encoding = "utf-8"))]
+    fn read_string(&self, py: Python<'_>, address: usize, max_len: usize, encoding: &str) -> PyResult<String> {
         let utf16 = is_utf16(encoding)?;
         self.read_text(py, address, max_len, utf16)
     }
@@ -863,238 +945,5 @@ impl Process {
 
     fn __repr__(&self) -> String {
         format!("<peekmem.Process pid={}>", self.pid)
-    }
-
-    // ------------------------------- nomes antigos (saem na 0.9.0) ---
-
-    #[staticmethod]
-    fn from_name(py: Python<'_>, name: &str) -> PyResult<Self> {
-        deprecated(py, "Process.from_name()", "Process(name)")?;
-        Self::open_name(name)
-    }
-
-    fn read_i8(&self, py: Python<'_>, address: usize) -> PyResult<i8> {
-        deprecated(py, "Process.read_i8()", "Process.read_int8()")?;
-        self.read_pod(address)
-    }
-    fn write_i8(&self, py: Python<'_>, address: usize, v: i8) -> PyResult<()> {
-        deprecated(py, "Process.write_i8()", "Process.write_int8()")?;
-        self.write_pod(address, v)
-    }
-    fn read_u8(&self, py: Python<'_>, address: usize) -> PyResult<u8> {
-        deprecated(py, "Process.read_u8()", "Process.read_uint8()")?;
-        self.read_pod(address)
-    }
-    fn write_u8(&self, py: Python<'_>, address: usize, v: u8) -> PyResult<()> {
-        deprecated(py, "Process.write_u8()", "Process.write_uint8()")?;
-        self.write_pod(address, v)
-    }
-    fn read_i16(&self, py: Python<'_>, address: usize) -> PyResult<i16> {
-        deprecated(py, "Process.read_i16()", "Process.read_int16()")?;
-        self.read_pod(address)
-    }
-    fn write_i16(&self, py: Python<'_>, address: usize, v: i16) -> PyResult<()> {
-        deprecated(py, "Process.write_i16()", "Process.write_int16()")?;
-        self.write_pod(address, v)
-    }
-    fn read_u16(&self, py: Python<'_>, address: usize) -> PyResult<u16> {
-        deprecated(py, "Process.read_u16()", "Process.read_uint16()")?;
-        self.read_pod(address)
-    }
-    fn write_u16(&self, py: Python<'_>, address: usize, v: u16) -> PyResult<()> {
-        deprecated(py, "Process.write_u16()", "Process.write_uint16()")?;
-        self.write_pod(address, v)
-    }
-    fn read_i32(&self, py: Python<'_>, address: usize) -> PyResult<i32> {
-        deprecated(py, "Process.read_i32()", "Process.read_int32()")?;
-        self.read_pod(address)
-    }
-    fn write_i32(&self, py: Python<'_>, address: usize, v: i32) -> PyResult<()> {
-        deprecated(py, "Process.write_i32()", "Process.write_int32()")?;
-        self.write_pod(address, v)
-    }
-    fn read_u32(&self, py: Python<'_>, address: usize) -> PyResult<u32> {
-        deprecated(py, "Process.read_u32()", "Process.read_uint32()")?;
-        self.read_pod(address)
-    }
-    fn write_u32(&self, py: Python<'_>, address: usize, v: u32) -> PyResult<()> {
-        deprecated(py, "Process.write_u32()", "Process.write_uint32()")?;
-        self.write_pod(address, v)
-    }
-    fn read_i64(&self, py: Python<'_>, address: usize) -> PyResult<i64> {
-        deprecated(py, "Process.read_i64()", "Process.read_int64()")?;
-        self.read_pod(address)
-    }
-    fn write_i64(&self, py: Python<'_>, address: usize, v: i64) -> PyResult<()> {
-        deprecated(py, "Process.write_i64()", "Process.write_int64()")?;
-        self.write_pod(address, v)
-    }
-    fn read_u64(&self, py: Python<'_>, address: usize) -> PyResult<u64> {
-        deprecated(py, "Process.read_u64()", "Process.read_uint64()")?;
-        self.read_pod(address)
-    }
-    fn write_u64(&self, py: Python<'_>, address: usize, v: u64) -> PyResult<()> {
-        deprecated(py, "Process.write_u64()", "Process.write_uint64()")?;
-        self.write_pod(address, v)
-    }
-    fn read_f32(&self, py: Python<'_>, address: usize) -> PyResult<f32> {
-        deprecated(py, "Process.read_f32()", "Process.read_float32()")?;
-        self.read_pod(address)
-    }
-    fn write_f32(&self, py: Python<'_>, address: usize, v: f32) -> PyResult<()> {
-        deprecated(py, "Process.write_f32()", "Process.write_float32()")?;
-        self.write_pod(address, v)
-    }
-    fn read_f64(&self, py: Python<'_>, address: usize) -> PyResult<f64> {
-        deprecated(py, "Process.read_f64()", "Process.read_float64()")?;
-        self.read_pod(address)
-    }
-    fn write_f64(&self, py: Python<'_>, address: usize, v: f64) -> PyResult<()> {
-        deprecated(py, "Process.write_f64()", "Process.write_float64()")?;
-        self.write_pod(address, v)
-    }
-    fn read_ptr(&self, py: Python<'_>, address: usize) -> PyResult<usize> {
-        deprecated(py, "Process.read_ptr()", "Process.read_pointer()")?;
-        self.read_pod(address)
-    }
-    fn read_ptr32(&self, py: Python<'_>, address: usize) -> PyResult<usize> {
-        deprecated(py, "Process.read_ptr32()", "Process.read_pointer32()")?;
-        self.read_pointer32(address)
-    }
-    fn read_array_i16<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_i16()", "Process.read_array(address, \"int16\", count)")?;
-        self.read_array(py, address, "int16", count)
-    }
-    fn read_array_u16<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_u16()", "Process.read_array(address, \"uint16\", count)")?;
-        self.read_array(py, address, "uint16", count)
-    }
-    fn read_array_i32<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_i32()", "Process.read_array(address, \"int32\", count)")?;
-        self.read_array(py, address, "int32", count)
-    }
-    fn read_array_u32<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_u32()", "Process.read_array(address, \"uint32\", count)")?;
-        self.read_array(py, address, "uint32", count)
-    }
-    fn read_array_i64<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_i64()", "Process.read_array(address, \"int64\", count)")?;
-        self.read_array(py, address, "int64", count)
-    }
-    fn read_array_u64<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_u64()", "Process.read_array(address, \"uint64\", count)")?;
-        self.read_array(py, address, "uint64", count)
-    }
-    fn read_array_f32<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_f32()", "Process.read_array(address, \"float32\", count)")?;
-        self.read_array(py, address, "float32", count)
-    }
-    fn read_array_f64<'py>(&self, py: Python<'py>, address: usize, count: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_array_f64()", "Process.read_array(address, \"float64\", count)")?;
-        self.read_array(py, address, "float64", count)
-    }
-    fn read_batch<'py>(&self, py: Python<'py>, addresses: Vec<usize>, size: usize) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch()", "Process.read_many(addresses, \"bytes\", size)")?;
-        self.read_many(py, addresses, "bytes", Some(size))
-    }
-    fn read_batch_i16<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_i16()", "Process.read_many(addresses, \"int16\")")?;
-        self.read_many(py, addresses, "int16", None)
-    }
-    fn read_batch_u16<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_u16()", "Process.read_many(addresses, \"uint16\")")?;
-        self.read_many(py, addresses, "uint16", None)
-    }
-    fn read_batch_i32<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_i32()", "Process.read_many(addresses, \"int32\")")?;
-        self.read_many(py, addresses, "int32", None)
-    }
-    fn read_batch_u32<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_u32()", "Process.read_many(addresses, \"uint32\")")?;
-        self.read_many(py, addresses, "uint32", None)
-    }
-    fn read_batch_i64<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_i64()", "Process.read_many(addresses, \"int64\")")?;
-        self.read_many(py, addresses, "int64", None)
-    }
-    fn read_batch_u64<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_u64()", "Process.read_many(addresses, \"uint64\")")?;
-        self.read_many(py, addresses, "uint64", None)
-    }
-    fn read_batch_f32<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_f32()", "Process.read_many(addresses, \"float32\")")?;
-        self.read_many(py, addresses, "float32", None)
-    }
-    fn read_batch_f64<'py>(&self, py: Python<'py>, addresses: Vec<usize>) -> PyResult<Bound<'py, PyList>> {
-        deprecated(py, "Process.read_batch_f64()", "Process.read_many(addresses, \"float64\")")?;
-        self.read_many(py, addresses, "float64", None)
-    }
-    fn write_batch(&self, py: Python<'_>, items: Vec<(usize, PyBackedBytes)>) -> PyResult<()> {
-        deprecated(py, "Process.write_batch()", "Process.write_many()")?;
-        py.detach(|| self.write_items(&items))
-    }
-    fn read_vec3(&self, py: Python<'_>, address: usize) -> PyResult<(f32, f32, f32)> {
-        deprecated(py, "Process.read_vec3()", "Process.read_vector3()")?;
-        self.read_vector3(address)
-    }
-    fn write_vec3(&self, py: Python<'_>, address: usize, v: (f32, f32, f32)) -> PyResult<()> {
-        deprecated(py, "Process.write_vec3()", "Process.write_vector3()")?;
-        self.write_vector3(address, v)
-    }
-    fn read_mat4(&self, py: Python<'_>, address: usize) -> PyResult<Vec<f32>> {
-        deprecated(py, "Process.read_mat4()", "Process.read_matrix4()")?;
-        self.read_matrix4(address)
-    }
-
-    #[pyo3(signature = (address, max = 64))]
-    fn read_wstring(&self, py: Python<'_>, address: usize, max: usize) -> PyResult<String> {
-        deprecated(py, "Process.read_wstring()", "Process.read_string(address, encoding=\"utf-16\")")?;
-        self.read_text(py, address, max, true)
-    }
-
-    #[pyo3(signature = (address, text, nul = true))]
-    fn write_wstring(&self, py: Python<'_>, address: usize, text: &str, nul: bool) -> PyResult<()> {
-        deprecated(py, "Process.write_wstring()", "Process.write_string(address, text, encoding=\"utf-16\")")?;
-        self.write_text(address, text, nul, true)
-    }
-    fn read_ptr_chain(&self, py: Python<'_>, base: usize, offsets: Vec<usize>) -> PyResult<usize> {
-        deprecated(py, "Process.read_ptr_chain()", "Process.follow()")?;
-        self.follow(base, offsets)
-    }
-    fn read_ptr_chain32(&self, py: Python<'_>, base: usize, offsets: Vec<usize>) -> PyResult<usize> {
-        deprecated(py, "Process.read_ptr_chain32()", "Process.follow32()")?;
-        self.follow32(base, offsets)
-    }
-    fn list_modules(&self, py: Python<'_>) -> PyResult<Vec<(String, usize, usize)>> {
-        deprecated(py, "Process.list_modules()", "Process.modules()")?;
-        self.modules()
-    }
-    fn aob_scan(&self, py: Python<'_>, pattern: &str, start: usize, size: usize) -> PyResult<Option<usize>> {
-        deprecated(py, "Process.aob_scan()", "Process.scan(pattern, start=..., size=...)")?;
-        self.scan_range(py, pattern, start, size)
-    }
-    fn aob_scan_all(&self, py: Python<'_>, pattern: &str, start: usize, size: usize) -> PyResult<Vec<usize>> {
-        deprecated(py, "Process.aob_scan_all()", "Process.scan_all(pattern, start=..., size=...)")?;
-        self.scan_range_all(py, pattern, start, size)
-    }
-    fn aob_scan_module(&self, py: Python<'_>, module: &str, pattern: &str) -> PyResult<Option<usize>> {
-        deprecated(py, "Process.aob_scan_module()", "Process.scan(pattern, module)")?;
-        self.scan_module(py, module, pattern)
-    }
-    fn aob_scan_module_all(&self, py: Python<'_>, module: &str, pattern: &str) -> PyResult<Vec<usize>> {
-        deprecated(py, "Process.aob_scan_module_all()", "Process.scan_all(pattern, module)")?;
-        self.scan_module_all(py, module, pattern)
-    }
-
-    #[pyo3(signature = (pattern, prot = None))]
-    fn aob_scan_regions(&self, py: Python<'_>, pattern: &str, prot: Option<&str>) -> PyResult<Option<usize>> {
-        deprecated(py, "Process.aob_scan_regions()", "Process.scan(pattern)")?;
-        self.scan_regions(py, pattern, prot)
-    }
-
-    #[pyo3(signature = (pattern, prot = None))]
-    fn aob_scan_regions_all(&self, py: Python<'_>, pattern: &str, prot: Option<&str>) -> PyResult<Vec<usize>> {
-        deprecated(py, "Process.aob_scan_regions_all()", "Process.scan_all(pattern)")?;
-        self.scan_regions_all(py, pattern, prot)
     }
 }

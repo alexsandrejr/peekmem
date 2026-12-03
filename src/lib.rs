@@ -15,9 +15,10 @@ mod overlay;
 mod process;
 mod raw;
 mod scan;
+mod structs;
 mod window;
 
-use pyo3::exceptions::{PyAttributeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// PID de um processo pelo nome do executavel, ou None.
@@ -30,23 +31,6 @@ fn pid_by_name(name: &str) -> PyResult<Option<u32>> {
 #[pyfunction]
 fn list_processes() -> PyResult<Vec<(u32, String)>> {
     raw::processes()
-}
-
-/// Nome antigo de `Process(name)`.
-#[pyfunction]
-fn open_process(py: Python<'_>, name: &str) -> PyResult<process::Process> {
-    error::deprecated(py, "open_process()", "Process(name)")?;
-    process::Process::open_name(name)
-}
-
-/// Nomes antigos que nao sao funcao (PEP 562): avisa e devolve o novo.
-#[pyfunction]
-fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-    if name == "MemoryError" {
-        error::deprecated(py, "peekmem.MemoryError", "peekmem.MemoryAccessError")?;
-        return Ok(py.get_type::<error::MemoryAccessError>().into_any().unbind());
-    }
-    Err(PyAttributeError::new_err(format!("module 'peekmem' has no attribute {name:?}")))
 }
 
 /// Posicao 3D -> pixel, com a view-projection de 16 floats. None se o ponto estiver
@@ -81,12 +65,11 @@ fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<process::Process>()?;
     m.add_class::<overlay::Overlay>()?;
+    m.add_class::<structs::Struct>()?;
     input::register(m)?;
     m.add("MemoryAccessError", m.py().get_type::<error::MemoryAccessError>())?;
-    m.add_function(wrap_pyfunction!(__getattr__, m)?)?;
     m.add_function(wrap_pyfunction!(pid_by_name, m)?)?;
     m.add_function(wrap_pyfunction!(list_processes, m)?)?;
-    m.add_function(wrap_pyfunction!(open_process, m)?)?;
     m.add_function(wrap_pyfunction!(world_to_screen, m)?)?;
     Ok(())
 }

@@ -36,6 +36,12 @@ proc.follow32(base, [0x18, 0x8])                # alvo de 32 bits (proc.is_64bit
 old = proc.protect(base, 16, "rwx")        # muda a protecao e devolve a anterior
 mem = proc.alloc(4096); proc.free(mem)
 
+# entidade inteira (varios campos de tipos diferentes) numa leitura so
+Mob = pk.Struct({"next": (0x0, "pointer"), "hp": (0x10, "int32"), "name": (0x30, "string", 32)})
+mob = proc.read_struct(endereco, Mob)          # {"next": ..., "hp": 35, "name": "...", "_address": ...}
+mobs = proc.walk(primeiro, Mob, "next")         # lista ligada; ou read_structs / read_struct_array
+proc.write_struct(endereco, Mob, hp=100)        # so os campos dados
+
 # posicao 3D -> pixel, com a matriz da camera
 pk.world_to_screen(proc.read_matrix4(base + 0x300), pos, *ov.size)
 
@@ -139,6 +145,8 @@ pk.list_windows(jogo.hwnd)               # controles dentro da janela
 | `read_pod<T>` genérico com buffer na stack | zero alocação no heap por leitura |
 | `PyBytes::new_with` | escreve direto no buffer do objeto Python, sem cópia intermediária |
 | `read_vector3` / `read_matrix4` em uma leitura | 1 syscall em vez de 3 ou 16 |
+| `read_struct`: do primeiro ao último campo numa leitura | 1 syscall por entidade; os campos são separados em Rust, sem o GIL |
+| `read_structs` / `walk` no Rust | junta leituras vizinhas e evita uma ida e volta ao Python por objeto |
 | AOB scan: lê a região inteira de uma vez | 1 syscall em vez de N |
 | AOB scan: âncora via `memchr` (SIMD) | pula a maior parte do buffer sem comparar |
 | AOB scan dentro de `py.detach` | libera o GIL durante trabalho CPU-bound |
@@ -167,6 +175,7 @@ peekmem/
     ├── lib.rs          # #[pymodule], funções de nível de módulo
     ├── raw.rs          # FFI do Windows (windows-sys)
     ├── process.rs      # #[pyclass] Process + métodos tipados
+    ├── structs.rs      # pk.Struct: entidade inteira numa leitura
     ├── scan.rs         # AOB / pattern scan com SIMD
     ├── overlay.rs      # overlay em Direct2D
     ├── input.rs        # teclado e mouse
@@ -209,7 +218,7 @@ API usada: `OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`,
 
 ## Status
 
-**127/127 testes funcionais passando** contra um processo vivo (`tests/`); a CI roda em Python
+**201/201 testes funcionais de memória passando** contra um processo vivo (`tests/`); a CI roda em Python
 3.8, 3.12, 3.13 e 3.14.
 
 Pendências no roadmap (`peekmem-plano.md`):

@@ -7,18 +7,26 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ## Onde paramos (02/12/2026)
 
+### Em publicação: 0.9.0 (entidades, sem os nomes antigos)
+
+Ler e escrever uma entidade inteira (vida, nome, posição...) numa chamada: `pk.Struct`,
+`read_struct`, `read_structs`, `read_struct_array`, `walk` (lista ligada) e `write_struct`.
+Decisões e medidas na seção 5.8 do plano. Os nomes antigos da 0.7.0 saíram (o usuário
+pediu junto). Nesta máquina: memória 201/201, entrada 148/148, overlay 50/50.
+Depois: campo que aponta para outra `Struct`; migrar o pxg-bot só se o usuário quiser.
+
 ### Publicado: 0.8.0 (nomes revistos)
 
 Na `main` (`13b19f4`) e no PyPI desde 02/12/2026. O usuário pediu nomes intuitivos, sem
 abreviar e sem perder velocidade: `read_int32`/`read_float32` (como no numpy), `read_array`
 e `read_many` com o tipo em texto, `scan`/`scan_all`, `follow`, `pk.Process("x.exe")`,
 `alvo.mouse.click`/`alvo.keyboard.press`, `pk.mouse`/`pk.keyboard`, `ov.frames()`,
-`MemoryAccessError`. Os nomes antigos funcionam até a 0.9.0, com `DeprecationWarning`.
-Decisões na seção 2 e na 5.7 do plano; tabela de nomes antigos no fim do `CHEATSHEET.md`.
+`MemoryAccessError`. Os nomes antigos funcionaram até a 0.8.0, com `DeprecationWarning`.
+Decisões na seção 2 e na 5.7 do plano.
 
 CI toda verde (memória nos Pythons 3.8, 3.12, 3.13 e 3.14). Wheel do PyPI em venv limpo nesta
 máquina: memória 212/212, entrada 162/162 (sem SKIP), overlay 50/50. Leitura de `int32` em
-~0,5 µs, igual à 0.7.0. Na 0.9.0: tirar os nomes antigos (marcados "saem na 0.9.0" no código).
+~0,5 µs, igual à 0.7.0.
 Ainda não testado: jogo real e `world_to_screen` com a matriz de um jogo.
 
 ### Publicado: 0.7.0 (memória e novas funções de `Input`)
@@ -69,7 +77,7 @@ As wheels 0.1.0 em `target/wheels/` e `dist/` são antigas.
 
 ### Já pronto e publicado
 
-**Estado:** núcleo completo e validado ponta a ponta no Windows — 212/212 testes
+**Estado:** núcleo completo e validado ponta a ponta no Windows — 201/201 testes
 funcionais contra um processo vivo. Números de batch na seção 5.2 do plano.
 
 **Windows (02/12/2026):** rustc 1.99.1 MSVC, Python 3.12.10, maturin 1.16.0.
@@ -132,12 +140,12 @@ cd caminho/do/peekmem
 maturin build --release
 pip install --force-reinstall target/wheels/peekmem-<versao>-cp38-abi3-win_amd64.whl
 
-python tests/run_test.py      # memória: 212
+python tests/run_test.py      # memória: 201
 python tests/overlay_test.py  # overlay: 50, precisa de desktop
-python tests/input_test.py    # entrada: 162, precisa de desktop
+python tests/input_test.py    # entrada: 148, precisa de desktop
 ```
 
-Resultado esperado do primeiro: `RESULTADO: 212 passaram, 0 falharam`. Os outros dois podem
+Resultado esperado do primeiro: `RESULTADO: 201 passaram, 0 falharam`. Os outros dois podem
 pular casos (SKIP) se o Windows negar o foco.
 
 ### 3. Se der erro
@@ -211,6 +219,7 @@ peekmem/
 │   ├── lib.rs          <- #[pymodule], funções de módulo
 │   ├── raw.rs          <- FFI do Windows (windows-sys)
 │   ├── process.rs      <- #[pyclass] Process + métodos tipados
+│   ├── structs.rs      <- pk.Struct: entidades (read_struct, walk, write_struct)
 │   ├── scan.rs         <- AOB scan com SIMD + testes unitários
 │   ├── overlay.rs      <- overlay em Direct2D
 │   ├── input.rs        <- teclado e mouse
@@ -218,10 +227,10 @@ peekmem/
 │   └── error.rs        <- peekmem.MemoryAccessError e o aviso de nome antigo
 ├── examples/           <- overlay_demo.py, mini_game.py, input_probe.py
 └── tests/
-    ├── run_test.py     <- teste funcional (212 casos)
+    ├── run_test.py     <- teste funcional (201 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
     ├── overlay_test.py <- overlay: confere pixels na tela (50 casos)
-    ├── input_test.py   <- entrada: confere as mensagens recebidas (162 casos)
+    ├── input_test.py   <- entrada: confere as mensagens recebidas (148 casos)
     └── README.md
 ```
 
