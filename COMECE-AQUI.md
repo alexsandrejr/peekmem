@@ -5,18 +5,66 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ---
 
-## Onde paramos (02/12/2026)
+## Para retomar (04/12/2026)
+
+**Estado:** 0.11.0 publicada no PyPI e na `main` (`966264f`). CI toda verde (memória 209,
+overlay 76, entrada 148, struct32 23); conferida em venv limpo com a wheel do PyPI: memória
+209/209, overlay 75/75 e 76/76 (numa terceira rodada, "outline com cor" falhou uma vez e
+passou nas duas seguintes: ficar de olho). Árvore limpa, sem branch aberta.
+A 0.10.0 (overlay mais fácil) saiu no mesmo dia.
+
+**0.11.0, ponteiro que segue o alvo** (seção 5.10 do plano): `"pointer"`, `read_pointer`,
+`follow` e o `"pointer"` do `Struct` usam 4 bytes num processo de 32 bits. Achado pelo teste
+novo de 32 bits (`tests/struct32_test.py`, job `struct32` na CI).
+
+**0.10.0, overlay** (seção 5.9 do plano):
+`while ov.frame():` (o `frames()` saiu), alvo igual ao do `Process` (`"game.exe"`, `proc`,
+`hwnd=`; vale também para o `pk.Input`), cores por nome/hex/tupla com branco como padrão,
+`ov.image("x.png", ...)` direto (o `load_image` devolve `pk.Image`), `width`/`height` no
+lugar de `w`/`h`, `text(..., align="center", outline=True)` e `ov.world_to_screen(matrix, pos)`.
+
+**Rodada anterior (0.8.0 e 0.9.0):** nomes por extenso; `pk.Struct` com `read_struct`,
+`read_structs`, `read_struct_array`, `walk` e `write_struct` (seções 5.7 e 5.8).
+
+**Próximos passos (o usuário ainda não escolheu; pergunte antes de começar):**
+1. **Conferir no PXG de verdade.** A CI de 32 bits já passou. O prompt entregue ao usuário
+   para o Claude do pxg-bot pedia `peekmem==0.10.0` com `"pointer"`/`read_pointer`, o que
+   só funciona a partir da 0.11.0: trocar para `peekmem>=0.11.0`. É o maior ponto cego: os testes só rodam
+   contra um processo de 64 bits, então os ponteiros de 4 bytes de `pointer_string`,
+   `gcc_string` e `msvc_string` nunca rodaram. Dois jeitos:
+   - um script só de leitura com `walk` nas criaturas do PXG, conferindo com o pxg-bot. Exige
+     o PXG aberto. Layout em `pxg-bot/jogo/criaturas.py`: nó +0 próximo, +4 id, +8 criatura;
+     nome em `std::string` do GCC;
+   - na CI, subir o `tests/target_proc.py` num Python de 32 bits.
+2. **Migrar o pxg-bot para o peekmem** (opcional, só se o usuário pedir). Hoje ele usa o
+   pyMeow, campo por campo. O pxg-bot não foi alterado.
+3. **Campo que aponta para outra `Struct`** (entidade dentro de entidade). Ficou fora da
+   primeira versão; melhor fazer depois do passo 1.
+4. **Validações antigas:** teclado e mouse em jogo real, `world_to_screen` com a matriz de um
+   jogo, overlay com vários monitores, DPI misto e queda da GPU.
+5. **Detalhe:** o `tests/run_test.py` termina com um `ResourceWarning` de arquivo não fechado.
+
+**Dicas práticas:**
+- Para testar sem venv: `maturin build --release -o <pasta>` e depois
+  `pip install --force-reinstall <pasta>/*.whl`. O `maturin develop` exige venv.
+- O console do Windows é cp1252: rode os testes com `PYTHONIOENCODING=utf-8` ou
+  `python -X utf8`. Com `-I`, só o `-X utf8` funciona.
+- Contagem esperada: memória 209, entrada 148, overlay 76, struct32 23 (só na CI).
+- Método novo vai também para o `peekmem.pyi` e o `CHEATSHEET.md`.
+
+---
+
+## Histórico das versões (02/12/2026)
 
 ### Publicado: 0.9.0 (entidades, sem os nomes antigos)
 
-Na `main` (`2cbf07b`) e no PyPI desde 02/12/2026. CI toda verde; wheel do PyPI em venv limpo:
-memória 201/201, entrada 148/148 (sem SKIP), overlay 50/50.
+Na `main` (`2cbf07b`, guia em `554259d`) e no PyPI desde 02/12/2026. CI toda verde; wheel
+do PyPI em venv limpo: memória 201/201, entrada 148/148 (sem SKIP), overlay 50/50.
 
 Ler e escrever uma entidade inteira (vida, nome, posição...) numa chamada: `pk.Struct`,
 `read_struct`, `read_structs`, `read_struct_array`, `walk` (lista ligada) e `write_struct`.
 Decisões e medidas na seção 5.8 do plano. Os nomes antigos da 0.7.0 saíram (o usuário
-pediu junto). Nesta máquina: memória 201/201, entrada 148/148, overlay 50/50.
-Depois: campo que aponta para outra `Struct`; migrar o pxg-bot só se o usuário quiser.
+pediu junto).
 
 ### Publicado: 0.8.0 (nomes revistos)
 
@@ -163,9 +211,7 @@ pular casos (SKIP) se o Windows negar o foco.
 
 ## Próximos passos
 
-O de teclado e mouse está no topo, em "Onde paramos". No resto o roadmap está
-concluído. Sem teste ainda: overlay em jogo real, vários monitores, DPI misto e queda
-real da GPU.
+Lista em ordem, no topo, em "Para retomar".
 
 ---
 
@@ -276,5 +322,6 @@ e falharia, em vez de ficar na 0.3.0.
 - O registro das execuções do GitHub Actions demora a aparecer; confira pelos jobs, e não só
   pelo estado da execução.
 - O PyO3 fica na 0.29: a 0.30 largou o Python 3.8.
+- Não criar subagentes sem pedido. Commits terminam com a linha `Co-Authored-By` do Claude.
 - Identidade do git local ao repositório, com e-mail noreply do GitHub. Nunca usar o e-mail
   pessoal nem pedir token do PyPI.
