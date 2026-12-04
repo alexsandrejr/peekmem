@@ -316,6 +316,19 @@ O `for _ in ov.frames()` incomodava. Decidido com o usuário:
   dada), por baixo do texto.
 - **`ov.world_to_screen(matrix, pos)`:** a função solta com o `ov.size`.
 
+### 5.10 Ponteiro que segue o alvo, 0.11.0 (2026-12-04)
+
+O teste novo de 32 bits (`tests/struct32_test.py`, job `struct32` na CI: o `target_proc.py`
+num Python x86, lido pelo peekmem de 64 bits) mostrou a armadilha: `"pointer"` no `Struct`
+lia 8 bytes num alvo de 32 bits (o ponteiro com o campo vizinho colado em cima), enquanto os
+textos com ponteiro já seguiam o alvo. Decidido com o usuário: **`"pointer"` segue o alvo**
+em todo lugar: `read_pointer`, `follow` (num alvo de 32 bits é o `follow32`, com a soma dando
+a volta em 4 GB), `read_array`/`read_many` com `"pointer"` e o `"pointer"` do `Struct`
+(leitura e `write_struct`, que recusa valor acima de 32 bits com `OverflowError`).
+`"pointer32"`, `read_pointer32` e `follow32` continuam e forçam 4 bytes. Não entrou um
+`"pointer64"` (forçar 8 bytes num alvo de 32 bits quase nunca é o que se quer).
+O `target_proc.py` agora monta o layout pelo tamanho do ponteiro e informa os offsets.
+
 ---
 
 ## 6. Validação funcional (2026-12-02, Linux)

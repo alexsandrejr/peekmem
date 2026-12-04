@@ -204,6 +204,20 @@ try:
         check("follow32", p32.follow32(m, [0, 0x10, 0x8]), m + 0x208)
         check("chain32 offset negativo", p32.follow32(m + 4, [0xFFFFFFFC, 0x10, 0]), m + 0x200)
         check("chain32 vazia", p32.follow32(m, []), m)
+        # "pointer" segue o alvo: 4 bytes aqui, mesmo com o lixo 0xFFFFFFFF ao lado
+        check("read_pointer (32 bits)", p32.read_pointer(m), m + 0x100)
+        check("follow (32 bits)", p32.follow(m, [0, 0x10, 0x8]), m + 0x208)
+        check("follow (32 bits) negativo", p32.follow(m + 4, [0xFFFFFFFC, 0x10, 0]), m + 0x200)
+        check("read_array pointer (32 bits)", p32.read_array(m, "pointer", 2), [m + 0x100, 0xFFFFFFFF])
+        check("read_many pointer (32 bits)", p32.read_many([m, m + 0x110], "pointer"), [m + 0x100, m + 0x200])
+        S32 = pk.Struct({"p": (0, "pointer"), "lixo": (4, "uint32")})
+        check("Struct pointer (32 bits)", p32.read_struct(m, S32), {"p": m + 0x100, "lixo": 0xFFFFFFFF, "_address": m})
+        p32.write_struct(m + 0x20, S32, p=0x12345678, lixo=7)
+        check("write_struct pointer (32 bits)", p32.read_bytes(m + 0x20, 8), bytes.fromhex("78563412") + (7).to_bytes(4, "little"))
+        try:
+            p32.write_struct(m, S32, p=2**32); check("pointer grande (32 bits)", "sem excecao", "OverflowError")
+        except OverflowError:
+            check("pointer grande (32 bits)", "OverflowError", "OverflowError")
         try:
             p32.follow32(m, [0x300, 0]); check("chain32 nulo", "sem excecao", "MemoryAccessError")
         except pk.MemoryAccessError as e:

@@ -119,13 +119,21 @@ impl Kind {
         })
     }
 
+    /// "pointer" segue o alvo: 4 bytes num processo de 32 bits.
+    fn for_target(self, bits64: bool) -> Self {
+        match self {
+            Self::Pointer if !bits64 => Self::Pointer32,
+            k => k,
+        }
+    }
+
     fn size(self) -> usize {
         match self {
             Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
             Self::I32 | Self::U32 | Self::F32 | Self::Pointer32 => 4,
             Self::I64 | Self::U64 | Self::F64 => 8,
-            Self::Pointer => std::mem::size_of::<usize>(),
+            Self::Pointer => 8,
         }
     }
 
@@ -148,7 +156,7 @@ impl Kind {
             Self::U64 => list::<u64>(py, buf),
             Self::F32 => list::<f32>(py, buf),
             Self::F64 => list::<f64>(py, buf),
-            Self::Pointer => list::<usize>(py, buf),
+            Self::Pointer => list::<u64>(py, buf),
         }
     }
 }
@@ -531,7 +539,7 @@ impl Process {
         raw::is_alive(&self.handle)
     }
 
-    /// False = 32 bits: use `read_pointer32` e `follow32`.
+    /// False = processo de 32 bits ("pointer", `read_pointer` e `follow` ja usam 4 bytes).
     #[getter]
     fn is_64bit(&self) -> PyResult<bool> {
         self.bits64()
@@ -732,12 +740,16 @@ impl Process {
         self.write_pod(address, value as u8)
     }
 
-    /// Ponteiro do tamanho nativo (8 bytes em x64).
+    /// Ponteiro do tamanho do alvo: 8 bytes num processo de 64 bits, 4 num de 32.
     fn read_pointer(&self, address: usize) -> PyResult<usize> {
-        self.read_pod(address)
+        if self.bits64()? {
+            Ok(self.read_pod::<u64>(address)? as usize)
+        } else {
+            self.read_pointer32(address)
+        }
     }
 
-    /// Ponteiro de um processo de 32 bits (4 bytes).
+    /// Sempre 4 bytes, qualquer que seja o alvo.
     fn read_pointer32(&self, address: usize) -> PyResult<usize> {
         Ok(self.read_pod::<u32>(address)? as usize)
     }
@@ -754,7 +766,7 @@ impl Process {
         r#type: &str,
         count: usize,
     ) -> PyResult<Bound<'py, PyList>> {
-        let kind = Kind::parse(r#type)?;
+        let kind = Kind::parse(r#type)?.for_target(self.bits64()?);
         let buf = py.detach(|| {
             let size = count
                 .checked_mul(kind.size())
@@ -789,7 +801,7 @@ impl Process {
         if size.is_some() {
             return Err(PyValueError::new_err("size is only for type \"bytes\""));
         }
-        let kind = Kind::parse(r#type)?;
+        let kind = Kind::parse(r#type)?.for_target(self.bits64()?);
         kind.to_list(py, &self.read_batch_raw(py, &addresses, kind.size())?)
     }
 
@@ -839,12 +851,17 @@ impl Process {
     ///   addr = base
     ///   para cada offset menos o ultimo: addr = read_pointer(addr + offset)
     ///   retorna addr + ultimo_offset
+    ///
+    /// Num processo de 32 bits e o mesmo que `follow32`.
     fn follow(&self, base: usize, offsets: Vec<usize>) -> PyResult<usize> {
-        follow(base, &offsets, usize::wrapping_add, |a| self.read_pod(a))
+        if !self.bits64()? {
+            return self.follow32(base, offsets);
+        }
+        follow(base, &offsets, usize::wrapping_add, |a| Ok(self.read_pod::<u64>(a)? as usize))
     }
 
-    /// `follow` de um processo de 32 bits: ponteiros de 4 bytes, e a soma da a
-    /// volta em 4 GB (um offset negativo e 0xFFFFFFF0, por exemplo).
+    /// Sempre com ponteiros de 4 bytes, e a soma da a volta em 4 GB (um offset
+    /// negativo e 0xFFFFFFF0, por exemplo).
     fn follow32(&self, base: usize, offsets: Vec<usize>) -> PyResult<usize> {
         let add = |a: usize, b: usize| a.wrapping_add(b) & 0xFFFF_FFFF;
         follow(base, &offsets, add, |a| self.read_pointer32(a))

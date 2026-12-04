@@ -77,12 +77,14 @@ try:
     p.write_struct(E + 2 * SIZE, S, next=E)  # escreve 4 bytes: vira um anel
     check("write pointer de 4 bytes", p.read_uint32(E + 2 * SIZE + o["next"]), E)
     check("vizinho intacto", p.read_uint32(E + 2 * SIZE + o["id"]), 7)
+    check("read_pointer de 4 bytes", p.read_pointer(E + 2 * SIZE), E)
+    check("follow de 4 bytes", p.follow(E, [0, 0, o["id"]]), E + 2 * SIZE + o["id"])
     check("walk anel", names(p.walk(E, S, "next")), ["Pikachu", "Charmander", "Venusaur"])
     p.write_struct(E + 2 * SIZE, S, next=0x10)
     check("walk errors=stop", names(p.walk(E, S, "next", errors="stop")), ["Pikachu", "Charmander", "Venusaur"])
     try:
         p.write_struct(E, S, next=2**32); check("pointer acima de 32 bits", "sem excecao", "erro")
-    except (ValueError, OverflowError) as e:
+    except OverflowError as e:
         check("pointer acima de 32 bits", "erro", "erro"); print("        ->", e)
 finally:
     target.kill(); target.wait()

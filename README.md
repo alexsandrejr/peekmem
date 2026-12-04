@@ -20,7 +20,7 @@ proc.write_float32(base + 0x10, 100.0)
 
 pos = proc.read_vector3(base + 0x20)       # 1 syscall para os 3 floats
 hps = proc.read_many([base + 0x10, base + 0x90], "float32")  # agrupa syscalls
-addr = proc.follow(base, [0x18, 0x40, 0x8])  # cadeia de ponteiros
+addr = proc.follow(base, [0x18, 0x40, 0x8])  # cadeia de ponteiros (32 ou 64 bits)
 
 hit = proc.scan("48 8B 05 ?? ?? ?? ??", "client.dll")              # modulo inteiro
 hit = proc.scan("48 8B 05 ?? ?? ?? ??", start=base, size=0x100000) # um trecho
@@ -31,7 +31,6 @@ proc.write_string(base + 0x80, "novo nome")
 
 proc.read_array(base + 0x100, "int32", 50)       # 50 numeros seguidos, 1 syscall
 proc.read_string(base + 0x200, encoding="utf-16")  # texto UTF-16
-proc.follow32(base, [0x18, 0x8])                # alvo de 32 bits (proc.is_64bit)
 
 old = proc.protect(base, 16, "rwx")        # muda a protecao e devolve a anterior
 mem = proc.alloc(4096); proc.free(mem)

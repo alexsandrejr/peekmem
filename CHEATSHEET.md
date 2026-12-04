@@ -1,4 +1,4 @@
-# peekmem 0.10.0: todas as funções
+# peekmem 0.11.0: todas as funções
 
 | Seção | Para quê |
 |---|---|
@@ -49,7 +49,7 @@ pk.mouse.position               # (x, y) do cursor na tela
 | `pk.list_windows(parent=None)` | Janelas visíveis; com `parent` (um `hwnd`), os controles dentro dela | `[(hwnd, pid, classe, título), ...]` |
 | `pk.mouse` | O mouse do Windows inteiro ([Mouse](#mouse)) | |
 | `pk.keyboard` | O teclado do Windows inteiro ([Teclado](#teclado)) | |
-| `pk.__version__` | Versão instalada | `"0.10.0"` |
+| `pk.__version__` | Versão instalada | `"0.11.0"` |
 
 ### Posição 3D na tela
 
@@ -78,7 +78,7 @@ ponto = pk.world_to_screen(m, (10.0, 5.0, 2.0), *ov.size)
 | `pk.Process(target)` | Abre pelo nome (`pk.Process("game.exe")`) ou pelo PID (`pk.Process(1234)`) |
 | `proc.pid` | PID do processo aberto |
 | `proc.is_alive` | `True` enquanto o programa está aberto |
-| `proc.is_64bit` | `False` se for de 32 bits: use `read_pointer32` e `follow32` |
+| `proc.is_64bit` | `False` se for de 32 bits (os ponteiros já se ajustam sozinhos) |
 | `proc.path` | Caminho completo do .exe |
 
 ### Números
@@ -104,8 +104,8 @@ e o número é o tamanho em bits (divida por 8 para ter os bytes).
 | `read_float32(address)` | `write_float32(address, value)` | 4 bytes | Float | com vírgula (`float` em C) |
 | `read_float64(address)` | `write_float64(address, value)` | 8 bytes | Double | com vírgula (`double` em C) |
 | `read_bool(address)` | `write_bool(address, value)` | 1 byte | | `True` ou `False` |
-| `read_pointer(address)` | use `write_uint64` | 8 bytes | Pointer | endereço, programa de 64 bits |
-| `read_pointer32(address)` | use `write_uint32` | 4 bytes | Pointer | endereço, programa de 32 bits |
+| `read_pointer(address)` | `write_uint64` / `write_uint32` | 8 ou 4 bytes | Pointer | endereço; segue o programa: 4 bytes se ele for de 32 bits |
+| `read_pointer32(address)` | use `write_uint32` | 4 bytes | Pointer | endereço, sempre 4 bytes |
 
 > [!TIP]
 > O mesmo endereço lido com o tipo errado dá um número sem sentido, sem erro: os bytes `FF FF FF FF`
@@ -153,8 +153,8 @@ Mais rápido que ler um por um. Os dois devolvem uma lista.
 | `write_many(items)` | Escreve vários pares `(endereço, bytes)` |
 
 `type` é o nome do tipo, como nas funções de números: `"int8"` `"uint8"` `"int16"` `"uint16"`
-`"int32"` `"uint32"` `"int64"` `"uint64"` `"float32"` `"float64"` `"pointer"` `"pointer32"`. Em
-`read_many`, `type="bytes"` com `size` devolve `size` bytes de cada endereço.
+`"int32"` `"uint32"` `"int64"` `"uint64"` `"float32"` `"float64"` `"pointer"` `"pointer32"`.
+`"pointer"` segue o programa (8 ou 4 bytes); `"pointer32"` é sempre 4. Em `read_many`, `type="bytes"` com `size` devolve `size` bytes de cada endereço.
 
 ```python
 proc.read_array(base + 0x100, "int32", 50)               # 50 números seguidos
@@ -194,7 +194,8 @@ mob["hp"]
 | `write_struct(address, layout, **values)` | Escreve só os campos dados |
 
 Tipos de campo: os de [números](#números) (`"int32"`, `"float32"`...), `"bool"`, `"pointer"`,
-`"pointer32"`, `"vector3"`, `("bytes", n)` e quatro de texto:
+`"pointer32"`, `"vector3"`, `("bytes", n)` e quatro de texto. `"pointer"` e os textos com ponteiro
+seguem o programa: 4 bytes se ele for de 32 bits, 8 se for de 64.
 
 | Tipo | Onde está o texto | Tamanho |
 |---|---|---|
@@ -231,8 +232,8 @@ de `limit` objetos. Com `errors="stop"`, um ponteiro inválido encerra a lista s
 
 | Função | O que faz |
 |---|---|
-| `follow(base, offsets)` | Segue uma cadeia de ponteiros e devolve o endereço final |
-| `follow32(base, offsets)` | O mesmo para programas de 32 bits |
+| `follow(base, offsets)` | Segue uma cadeia de ponteiros e devolve o endereço final (de 4 bytes se o programa for de 32 bits) |
+| `follow32(base, offsets)` | O mesmo, sempre com ponteiros de 4 bytes |
 
 ```python
 proc.follow(base, [0x18, 0x40, 0x8])

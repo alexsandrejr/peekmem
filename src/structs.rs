@@ -102,7 +102,8 @@ impl Ty {
             Ty::I8 | Ty::U8 | Ty::Bool => 1,
             Ty::I16 | Ty::U16 => 2,
             Ty::I32 | Ty::U32 | Ty::F32 | Ty::Pointer32 => 4,
-            Ty::I64 | Ty::U64 | Ty::F64 | Ty::Pointer => 8,
+            Ty::I64 | Ty::U64 | Ty::F64 => 8,
+            Ty::Pointer => ptr,
             Ty::Vector3 => 12,
             Ty::Bytes(n) => n,
             Ty::Text(n) => n * cs,
@@ -264,7 +265,8 @@ impl Struct {
                 Ty::I32 => Val::I(get::<i32>(b) as i64),
                 Ty::U32 | Ty::Pointer32 => Val::U(get::<u32>(b) as u64),
                 Ty::I64 => Val::I(get::<i64>(b)),
-                Ty::U64 | Ty::Pointer => Val::U(get::<u64>(b)),
+                Ty::U64 => Val::U(get::<u64>(b)),
+                Ty::Pointer => Val::U(get_ptr(b, ptr) as u64),
                 Ty::F32 => Val::F(get::<f32>(b) as f64),
                 Ty::F64 => Val::F(get::<f64>(b)),
                 Ty::Bool => Val::B(b[0] != 0),
@@ -377,7 +379,7 @@ impl Struct {
     }
 
     /// Valores do Python -> (offset, bytes), conferidos antes de escrever qualquer um.
-    fn encode(&self, values: &Bound<'_, PyDict>) -> PyResult<Vec<(usize, Vec<u8>)>> {
+    fn encode(&self, values: &Bound<'_, PyDict>, ptr: usize) -> PyResult<Vec<(usize, Vec<u8>)>> {
         let mut out = Vec::new();
         for (k, v) in values.iter() {
             let name: String = k.extract()?;
@@ -390,7 +392,9 @@ impl Struct {
                 Ty::I32 => v.extract::<i32>()?.to_le_bytes().to_vec(),
                 Ty::U32 | Ty::Pointer32 => v.extract::<u32>()?.to_le_bytes().to_vec(),
                 Ty::I64 => v.extract::<i64>()?.to_le_bytes().to_vec(),
-                Ty::U64 | Ty::Pointer => v.extract::<u64>()?.to_le_bytes().to_vec(),
+                Ty::U64 => v.extract::<u64>()?.to_le_bytes().to_vec(),
+                Ty::Pointer if ptr == 4 => v.extract::<u32>()?.to_le_bytes().to_vec(),
+                Ty::Pointer => v.extract::<u64>()?.to_le_bytes().to_vec(),
                 Ty::F32 => v.extract::<f32>()?.to_le_bytes().to_vec(),
                 Ty::F64 => v.extract::<f64>()?.to_le_bytes().to_vec(),
                 Ty::Bool => vec![v.extract::<bool>()? as u8],
@@ -569,7 +573,7 @@ impl Reader<'_> {
     }
 
     pub fn write_struct(&self, py: Python<'_>, s: &Struct, address: usize, values: &Bound<'_, PyDict>) -> PyResult<()> {
-        let items = s.encode(values)?;
+        let items = s.encode(values, self.ptr)?;
         py.detach(|| {
             // campos colados viram uma escrita so
             let mut i = 0;
@@ -594,6 +598,8 @@ mod tests {
     #[test]
     fn sizes() {
         assert_eq!(Ty::parse("gcc_string", None).unwrap().size(4, 1), 8);
+        assert_eq!(Ty::parse("pointer", None).unwrap().size(4, 1), 4);
+        assert_eq!(Ty::parse("pointer", None).unwrap().size(8, 1), 8);
         assert_eq!(Ty::parse("msvc_string", None).unwrap().size(8, 1), 32);
         assert_eq!(Ty::parse("string", Some(10)).unwrap().size(8, 2), 20);
         assert!(Ty::parse("string", None).is_err());

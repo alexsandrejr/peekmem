@@ -26,7 +26,7 @@ class Struct:
 
     Tamanho: obrigatorio em "bytes" e "string" (texto dentro do objeto); em "pointer_string",
     "gcc_string" e "msvc_string" e o maximo de caracteres (padrao 256). Os de ponteiro seguem
-    o alvo: 4 bytes num processo de 32 bits, 8 num de 64."""
+    o alvo: 4 bytes num processo de 32 bits, 8 num de 64. "pointer32" e sempre 4."""
     def __init__(self, fields: Mapping[str, Union[Tuple[int, FieldType], Tuple[int, FieldType, int]]],
                  encoding: Literal["utf-8", "latin-1", "utf-16"] = "utf-8") -> None: ...
     @property
@@ -42,7 +42,7 @@ class Process:
     def is_alive(self) -> bool: ...
     @property
     def is_64bit(self) -> bool:
-        """False = 32 bits: use read_pointer32 e follow32."""
+        """False = 32 bits ("pointer", read_pointer e follow ja usam 4 bytes)."""
     @property
     def path(self) -> str: ...
 
@@ -76,9 +76,9 @@ class Process:
         """8 bytes, numero com virgula (Double)."""
     def read_bool(self, address: int) -> bool: ...
     def read_pointer(self, address: int) -> int:
-        """Ponteiro de 8 bytes (processo de 64 bits)."""
+        """Ponteiro do tamanho do alvo: 8 bytes, ou 4 num processo de 32 bits."""
     def read_pointer32(self, address: int) -> int:
-        """Ponteiro de 4 bytes (processo de 32 bits)."""
+        """Sempre 4 bytes."""
 
     def write_int8(self, address: int, value: int) -> None: ...
     def write_uint8(self, address: int, value: int) -> None: ...
@@ -114,8 +114,10 @@ class Process:
     def write_string(self, address: int, text: str, nul: bool = True,
                      encoding: Encoding = "utf-8") -> None: ...
     def follow(self, base: int, offsets: Sequence[int]) -> int:
-        """Cadeia de ponteiros: le um ponteiro em cada offset menos o ultimo, que so e somado."""
-    def follow32(self, base: int, offsets: Sequence[int]) -> int: ...
+        """Cadeia de ponteiros: le um ponteiro em cada offset menos o ultimo, que so e somado.
+        Ponteiros do tamanho do alvo (num de 32 bits, igual a follow32)."""
+    def follow32(self, base: int, offsets: Sequence[int]) -> int:
+        """Sempre ponteiros de 4 bytes; a soma da a volta em 4 GB."""
 
     # entidades: varios campos de tipos diferentes numa leitura so
     def read_struct(self, address: int, layout: Struct) -> Entity: ...

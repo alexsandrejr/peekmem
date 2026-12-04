@@ -1,6 +1,6 @@
 """Teste do overlay (so Windows, precisa de desktop): abre uma janela alvo azul,
 desenha por cima e confere os pixels que chegaram na tela."""
-import ctypes, os, struct, subprocess, sys, tempfile, time, zlib
+import ctypes, os, struct, subprocess, sys, tempfile, time, types, zlib
 import tkinter as tk
 from ctypes import wintypes as wt
 import peekmem as pk
@@ -258,8 +258,10 @@ try:
     ov3 = pk.Overlay(pk.Process(pid.value), foreground_only=False); ov3.begin()
     check("alvo por pk.Process", ov3.size, ov.size)
     del ov3
-    ov4 = pk.Overlay(proc, foreground_only=False); ov4.begin()  # subprocess.Popen tem .pid
-    check("alvo por Popen", ov4.size, ov.size)
+    # qualquer objeto com .pid (como subprocess.Popen; o Popen em si nao serve aqui porque,
+    # num venv, o python.exe e um lancador e a janela e do processo filho)
+    ov4 = pk.Overlay(types.SimpleNamespace(pid=pid.value), foreground_only=False); ov4.begin()
+    check("alvo por objeto com .pid", ov4.size, ov.size)
     del ov4
     exe = os.path.basename(sys.executable)  # o alvo roda no mesmo python.exe; o teste em si nao tem janela
     try:
