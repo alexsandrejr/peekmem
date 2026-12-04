@@ -12,8 +12,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBool, PyInt, PyList, PyString, PyTuple};
 
 use crate::window::{self, DpiScope, Target};
 
@@ -51,7 +52,7 @@ enum Cmd {
     Line { a: D2D_POINT_2F, b: D2D_POINT_2F, color: u32, thickness: f32 },
     Circle { e: D2D1_ELLIPSE, color: u32, thickness: f32, fill: bool },
     Image { id: usize, r: D2D_RECT_F, opacity: f32 },
-    Text { x: f32, y: f32, text: Vec<u16>, color: u32, size: f32, font: String },
+    Text { x: f32, y: f32, text: Vec<u16>, color: u32, outline: Option<u32>, size: f32, font: String },
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -59,13 +60,13 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 }
 
 /// Imagem decodificada (BGRA pre-multiplicado), fora da GPU.
-struct Image {
+struct Picture {
     w: u32,
     h: u32,
     pixels: Vec<u8>,
 }
 
-impl Image {
+impl Picture {
     /// Decodifica PNG, JPEG, BMP etc. com os codecs do Windows.
     fn load(path: &Path) -> Result<Self> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -198,7 +199,7 @@ impl Gpu {
         &mut self,
         cmds: &[Cmd],
         formats: &[IDWriteTextFormat],
-        images: &[Image],
+        images: &[Picture],
     ) -> Result<()> {
         unsafe {
             for c in cmds {
@@ -211,7 +212,7 @@ impl Gpu {
     }
 
     /// Envia a imagem pra GPU, se ainda nao foi.
-    unsafe fn upload(&mut self, id: usize, img: &Image) -> Result<()> {
+    unsafe fn upload(&mut self, id: usize, img: &Picture) -> Result<()> {
         if self.bitmaps.contains_key(&id) {
             return Ok(());
         }
@@ -273,17 +274,29 @@ impl Gpu {
                         None,
                         None,
                     ),
-                    Cmd::Text { x, y, text, color, .. } => {
+                    Cmd::Text { x, y, text, color, outline, .. } => {
+                        let format = formats.next().unwrap();
+                        let draw_at = |dx: f32, dy: f32| {
+                            let (l, t) = (x + dx, y + dy);
+                            let area = D2D_RECT_F { left: l, top: t, right: l + 1e5, bottom: t + 1e5 };
+                            ctx.DrawText(
+                                text,
+                                format,
+                                &area,
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        };
+                        // Contorno: o texto repetido 1 px para cada lado, por baixo.
+                        if let Some(o) = outline {
+                            brush.SetColor(&color_f(*o));
+                            for (dx, dy) in OUTLINE {
+                                draw_at(dx, dy);
+                            }
+                        }
                         brush.SetColor(&color_f(*color));
-                        let area = D2D_RECT_F { left: *x, top: *y, right: x + 1e5, bottom: y + 1e5 };
-                        ctx.DrawText(
-                            text,
-                            formats.next().unwrap(),
-                            &area,
-                            brush,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
+                        draw_at(0.0, 0.0);
                     }
                 }
             }
@@ -326,8 +339,10 @@ struct Inner {
     dwrite: IDWriteFactory,
     /// Formato de texto por fonte e tamanho (bits do f32).
     formats: HashMap<(String, u32), IDWriteTextFormat>,
-    /// O id devolvido por load_image e o indice aqui.
-    images: Vec<Image>,
+    /// Imagens carregadas; o indice e o id usado nos comandos.
+    images: Vec<Picture>,
+    /// Caminho -> indice em `images`: cada arquivo e decodificado uma vez so.
+    paths: HashMap<PathBuf, usize>,
     cmds: Vec<Cmd>,
 }
 
@@ -385,6 +400,7 @@ impl Inner {
                 dwrite,
                 formats: HashMap::new(),
                 images: Vec::new(),
+                paths: HashMap::new(),
                 cmds: Vec::new(),
             };
             me.gpu = Some(Gpu::new(hwnd)?);
@@ -582,6 +598,76 @@ fn color_f(c: u32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: ch(24), g: ch(16), b: ch(8), a: ch(0) }
 }
 
+const WHITE: u32 = 0xFFFF_FFFF;
+const BLACK: u32 = 0x0000_00FF;
+
+/// Onde o texto e repetido para fazer o contorno.
+const OUTLINE: [(f32, f32); 8] =
+    [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)];
+
+/// Cores por nome, com os valores do CSS. 0xRRGGBBAA.
+const NAMED: [(&str, u32); 15] = [
+    ("white", 0xFFFFFFFF),
+    ("black", 0x000000FF),
+    ("red", 0xFF0000FF),
+    ("green", 0x008000FF),
+    ("lime", 0x00FF00FF),
+    ("blue", 0x0000FFFF),
+    ("yellow", 0xFFFF00FF),
+    ("cyan", 0x00FFFFFF),
+    ("magenta", 0xFF00FFFF),
+    ("orange", 0xFFA500FF),
+    ("purple", 0x800080FF),
+    ("pink", 0xFFC0CBFF),
+    ("gray", 0x808080FF),
+    ("grey", 0x808080FF),
+    ("transparent", 0x00000000),
+];
+
+const COLOR_HELP: &str =
+    "use 0xRRGGBBAA, a name like \"red\", \"#RRGGBB\", \"#RRGGBBAA\", (r, g, b) or (r, g, b, a)";
+
+/// "red", "#FF0000" ou "#FF000080" -> 0xRRGGBBAA.
+fn color_from_text(t: &str) -> Option<u32> {
+    let lower = t.trim().to_ascii_lowercase();
+    if let Some(hex) = lower.strip_prefix('#') {
+        let n = u32::from_str_radix(hex, 16).ok().filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        return match hex.len() {
+            6 => Some(n << 8 | 0xFF),
+            8 => Some(n),
+            _ => None,
+        };
+    }
+    NAMED.iter().find(|(name, _)| *name == lower).map(|(_, c)| *c)
+}
+
+/// Cor em qualquer das formas aceitas -> 0xRRGGBBAA. None vira `default`.
+fn color(obj: Option<&Bound<'_, PyAny>>, default: u32) -> PyResult<u32> {
+    let Some(obj) = obj.filter(|o| !o.is_none()) else {
+        return Ok(default);
+    };
+    let bad = |what: String| PyValueError::new_err(format!("invalid color {what}: {COLOR_HELP}"));
+    if obj.is_instance_of::<PyBool>() {
+        return Err(bad(obj.to_string()));
+    }
+    if obj.is_instance_of::<PyInt>() {
+        return obj.extract::<u32>().map_err(|_| bad(obj.to_string()));
+    }
+    if let Ok(t) = obj.cast::<PyString>() {
+        let t = t.to_cow()?;
+        return color_from_text(&t).ok_or_else(|| bad(format!("{t:?}")));
+    }
+    if obj.is_instance_of::<PyTuple>() || obj.is_instance_of::<PyList>() {
+        let parts: Vec<u8> = obj.extract().map_err(|_| bad(obj.to_string()))?;
+        return match parts[..] {
+            [r, g, b] => Ok(u32::from_be_bytes([r, g, b, 0xFF])),
+            [r, g, b, a] => Ok(u32::from_be_bytes([r, g, b, a])),
+            _ => Err(bad(obj.to_string())),
+        };
+    }
+    Err(PyTypeError::new_err(format!("invalid color type {}: {COLOR_HELP}", obj.get_type().name()?)))
+}
+
 fn check_text_size(size: f32) -> PyResult<()> {
     if !(size > 0.0 && size.is_finite()) {
         return Err(PyValueError::new_err(format!("invalid text size: {size}")));
@@ -589,36 +675,33 @@ fn check_text_size(size: f32) -> PyResult<()> {
     Ok(())
 }
 
-/// O que `Overlay.frames()` devolve: cada volta do `for` e um quadro.
-#[pyclass(module = "peekmem")]
-pub struct Frames {
-    overlay: Py<Overlay>,
-    /// Um quadro comecou e ainda nao foi desenhado.
-    open: bool,
+/// Uma imagem ja carregada: `ov.load_image("seta.png")`. Serve em qualquer overlay.
+#[pyclass(module = "peekmem", frozen)]
+pub struct Image {
+    path: PathBuf,
+    #[pyo3(get)]
+    width: u32,
+    #[pyo3(get)]
+    height: u32,
 }
 
 #[pymethods]
-impl Frames {
-    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
+impl Image {
+    #[getter]
+    fn path(&self) -> PathBuf {
+        self.path.clone()
     }
 
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<Overlay>>> {
-        let mut ov = self.overlay.bind(py).borrow_mut();
-        if std::mem::take(&mut self.open) {
-            ov.end(py)?;
-        }
-        if !ov.begin()? {
-            return Ok(None);
-        }
-        self.open = true;
-        Ok(Some(self.overlay.clone_ref(py)))
+    fn __repr__(&self) -> String {
+        format!("Image({:?}, {}x{})", self.path.display().to_string(), self.width, self.height)
     }
 }
 
 #[pyclass(module = "peekmem")]
 pub struct Overlay {
     inner: Inner,
+    /// `frame()` comecou um quadro que ainda nao foi desenhado.
+    open: bool,
 }
 
 impl Overlay {
@@ -636,37 +719,75 @@ impl Overlay {
         self.inner.cmds.push(c);
         Ok(())
     }
+
+    /// Indice da imagem do arquivo, carregando na primeira vez.
+    fn picture(&mut self, path: PathBuf) -> PyResult<usize> {
+        self.check()?;
+        if let Some(&id) = self.inner.paths.get(&path) {
+            return Ok(id);
+        }
+        let pic = Picture::load(&path).map_err(|e| {
+            PyRuntimeError::new_err(format!("cannot load image {}: {e}", path.display()))
+        })?;
+        self.inner.images.push(pic);
+        let id = self.inner.images.len() - 1;
+        self.inner.paths.insert(path, id);
+        Ok(id)
+    }
 }
 
 #[pymethods]
 impl Overlay {
-    /// Overlay sobre uma janela: titulo (str) ou PID (int). Com `partial`, basta
-    /// um pedaco do titulo, desde que so uma janela o tenha.
+    /// Overlay sobre uma janela: PID, nome do executavel ("game.exe"), titulo da
+    /// janela, um `pk.Process`, ou `hwnd` direto. Com `partial`, basta um pedaco do
+    /// titulo, desde que so uma janela o tenha.
     #[new]
-    #[pyo3(signature = (target, foreground_only = true, partial = false))]
-    fn new(target: Target, foreground_only: bool, partial: bool) -> PyResult<Self> {
-        let hwnd = window::find(target, partial)?;
-        Ok(Self { inner: Inner::new(hwnd, foreground_only).map_err(os_err)? })
+    #[pyo3(signature = (target = None, foreground_only = true, *, hwnd = None, partial = false))]
+    fn new(
+        target: Option<Target>,
+        foreground_only: bool,
+        hwnd: Option<isize>,
+        partial: bool,
+    ) -> PyResult<Self> {
+        let hwnd = match (target, hwnd) {
+            (Some(_), Some(_)) => return Err(PyValueError::new_err("give target or hwnd, not both")),
+            (Some(t), None) => window::find(t, partial)?,
+            (None, Some(h)) => {
+                let h = HWND(h as *mut core::ffi::c_void);
+                if !unsafe { IsWindow(h) }.as_bool() {
+                    return Err(PyRuntimeError::new_err(format!("window {:#x} not found", h.0 as isize)));
+                }
+                h
+            }
+            (None, None) => return Err(PyValueError::new_err("give a target or hwnd")),
+        };
+        Ok(Self { inner: Inner::new(hwnd, foreground_only).map_err(os_err)?, open: false })
     }
 
-    /// Comeca um quadro. False quando a janela alvo fechou.
+    /// `while ov.frame():` mostra o quadro anterior e comeca o proximo. False
+    /// quando a janela alvo fechou.
+    fn frame(&mut self, py: Python<'_>) -> PyResult<bool> {
+        if std::mem::take(&mut self.open) {
+            self.end(py)?;
+        }
+        self.open = self.begin()?;
+        Ok(self.open)
+    }
+
+    /// Jeito manual: comeca um quadro. False quando a janela alvo fechou.
     fn begin(&mut self) -> PyResult<bool> {
         self.check()?;
+        self.open = false;
         self.inner.cmds.clear();
         self.inner.follow().map_err(os_err)
     }
 
-    /// Desenha o quadro e espera o vsync.
+    /// Jeito manual: desenha o quadro de `begin` e espera o vsync.
     fn end(&mut self, py: Python<'_>) -> PyResult<()> {
         self.check()?;
+        self.open = false;
         let inner = &mut self.inner;
         py.detach(|| inner.flush()).map_err(os_err)
-    }
-
-    /// `for _ in ov.frames():` comeca e desenha cada quadro sozinho, e para
-    /// quando a janela alvo fecha.
-    fn frames(slf: Py<Self>) -> Frames {
-        Frames { overlay: slf, open: false }
     }
 
     /// (largura, altura) da area do alvo, em pixels.
@@ -675,46 +796,62 @@ impl Overlay {
         (self.inner.area.2, self.inner.area.3)
     }
 
-    #[pyo3(signature = (x, y, w, h, color, thickness = 1.0, fill = false))]
+    /// Posicao 3D -> pixel do overlay (usa o tamanho dele). None se atras da camera.
+    #[pyo3(signature = (matrix, pos, layout = "column"))]
+    fn world_to_screen(
+        &self,
+        matrix: [f64; 16],
+        pos: (f64, f64, f64),
+        layout: &str,
+    ) -> PyResult<Option<(f64, f64)>> {
+        let (w, h) = self.size();
+        crate::project(matrix, pos, w as f64, h as f64, layout)
+    }
+
+    #[pyo3(signature = (x, y, width, height, color = None, thickness = 1.0, fill = false))]
     #[allow(clippy::too_many_arguments)]
     fn rect(
         &mut self,
         x: f32,
         y: f32,
-        w: f32,
-        h: f32,
-        color: u32,
+        width: f32,
+        height: f32,
+        color: Option<&Bound<'_, PyAny>>,
         thickness: f32,
         fill: bool,
     ) -> PyResult<()> {
-        let r = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
+        let color = self::color(color, WHITE)?;
+        let r = D2D_RECT_F { left: x, top: y, right: x + width, bottom: y + height };
         self.push(Cmd::Rect { r, color, thickness, fill })
     }
 
-    #[pyo3(signature = (x1, y1, x2, y2, color, thickness = 1.0))]
+    #[pyo3(signature = (x1, y1, x2, y2, color = None, thickness = 1.0))]
+    #[allow(clippy::too_many_arguments)]
     fn line(
         &mut self,
         x1: f32,
         y1: f32,
         x2: f32,
         y2: f32,
-        color: u32,
+        color: Option<&Bound<'_, PyAny>>,
         thickness: f32,
     ) -> PyResult<()> {
+        let color = self::color(color, WHITE)?;
         let (a, b) = (D2D_POINT_2F { x: x1, y: y1 }, D2D_POINT_2F { x: x2, y: y2 });
         self.push(Cmd::Line { a, b, color, thickness })
     }
 
-    #[pyo3(signature = (x, y, radius, color, thickness = 1.0, fill = false))]
+    #[pyo3(signature = (x, y, radius, color = None, thickness = 1.0, fill = false))]
     fn circle(
         &mut self,
         x: f32,
         y: f32,
         radius: f32,
-        color: u32,
+        color: Option<&Bound<'_, PyAny>>,
         thickness: f32,
         fill: bool,
     ) -> PyResult<()> {
+        let color = self::color(color, WHITE)?;
         let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x, y }, radiusX: radius, radiusY: radius };
         self.push(Cmd::Circle { e, color, thickness, fill })
     }
@@ -727,49 +864,75 @@ impl Overlay {
         self.inner.measure(text, size, font).map_err(os_err)
     }
 
-    /// Carrega uma imagem (PNG, JPEG, BMP...) e devolve o id usado em `image`.
-    fn load_image(&mut self, path: PathBuf) -> PyResult<usize> {
-        self.check()?;
-        let img = Image::load(&path).map_err(|e| {
-            PyRuntimeError::new_err(format!("cannot load image {}: {e}", path.display()))
-        })?;
-        self.inner.images.push(img);
-        Ok(self.inner.images.len() - 1)
+    /// Carrega uma imagem (PNG, JPEG, BMP...) antes de usar, e diz o tamanho dela.
+    /// Opcional: `image("arquivo.png", ...)` tambem carrega, uma vez so.
+    fn load_image(&mut self, path: PathBuf) -> PyResult<Image> {
+        let id = self.picture(path.clone())?;
+        let pic = &self.inner.images[id];
+        Ok(Image { path, width: pic.w, height: pic.h })
     }
 
-    /// Sem `w`/`h`, usa o tamanho original da imagem.
-    #[pyo3(signature = (id, x, y, w = None, h = None, opacity = 1.0))]
+    /// `image`: o caminho do arquivo ou o que `load_image` devolveu. Sem `width` e
+    /// `height`, usa o tamanho original.
+    #[pyo3(signature = (image, x, y, width = None, height = None, opacity = 1.0))]
+    #[allow(clippy::too_many_arguments)]
     fn image(
         &mut self,
-        id: usize,
+        image: &Bound<'_, PyAny>,
         x: f32,
         y: f32,
-        w: Option<f32>,
-        h: Option<f32>,
+        width: Option<f32>,
+        height: Option<f32>,
         opacity: f32,
     ) -> PyResult<()> {
-        let Some(img) = self.inner.images.get(id) else {
-            return Err(PyValueError::new_err(format!("unknown image id: {id}")));
+        let path = match image.cast::<Image>() {
+            Ok(img) => img.get().path.clone(),
+            Err(_) => image.extract::<PathBuf>().map_err(|_| {
+                PyTypeError::new_err("image must be a file path or what load_image returned")
+            })?,
         };
-        let (w, h) = (w.unwrap_or(img.w as f32), h.unwrap_or(img.h as f32));
+        let id = self.picture(path)?;
+        let pic = &self.inner.images[id];
+        let (w, h) = (width.unwrap_or(pic.w as f32), height.unwrap_or(pic.h as f32));
         let r = D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h };
         self.push(Cmd::Image { id, r, opacity: opacity.clamp(0.0, 1.0) })
     }
 
-    /// Se a fonte nao existir, o Windows usa uma substituta.
-    #[pyo3(signature = (x, y, text, size = 14.0, color = 0xFFFF_FFFF, font = "Segoe UI"))]
+    /// `align`: "left" (x e a esquerda do texto), "center" ou "right". `outline`:
+    /// True para um contorno preto de 1 px, ou a cor dele. Se a fonte nao existir,
+    /// o Windows usa uma substituta.
+    #[pyo3(signature = (x, y, text, size = 14.0, color = None, font = "Segoe UI", align = "left", outline = None))]
+    #[allow(clippy::too_many_arguments)]
     fn text(
         &mut self,
         x: f32,
         y: f32,
         text: &str,
         size: f32,
-        color: u32,
+        color: Option<&Bound<'_, PyAny>>,
         font: &str,
+        align: &str,
+        outline: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
+        self.check()?;
         check_text_size(size)?;
+        let color = self::color(color, WHITE)?;
+        let outline = match outline {
+            Some(o) if o.is_instance_of::<PyBool>() => o.is_truthy()?.then_some(BLACK),
+            o => o.filter(|o| !o.is_none()).map(|o| self::color(Some(o), BLACK)).transpose()?,
+        };
+        let x = match align {
+            "left" => x,
+            "center" => x - self.inner.measure(text, size, font).map_err(os_err)?.0 / 2.0,
+            "right" => x - self.inner.measure(text, size, font).map_err(os_err)?.0,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown align {align:?}: use left, center or right"
+                )))
+            }
+        };
         let text = text.encode_utf16().collect();
-        self.push(Cmd::Text { x, y, text, color, size, font: font.to_string() })
+        self.push(Cmd::Text { x, y, text, color, outline, size, font: font.to_string() })
     }
 }
 
@@ -799,7 +962,7 @@ mod tests {
             )
             .unwrap();
             let mut ov = Inner::new(target, false).unwrap();
-            ov.images.push(Image { w: 2, h: 2, pixels: vec![255; 16] });
+            ov.images.push(Picture { w: 2, h: 2, pixels: vec![255; 16] });
             let draw_image = |ov: &mut Inner| {
                 let r = D2D_RECT_F { left: 0.0, top: 0.0, right: 9.0, bottom: 9.0 };
                 ov.cmds.push(Cmd::Image { id: 0, r, opacity: 1.0 });

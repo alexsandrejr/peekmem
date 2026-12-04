@@ -45,6 +45,17 @@ fn world_to_screen(
     height: f64,
     layout: &str,
 ) -> PyResult<Option<(f64, f64)>> {
+    project(matrix, pos, width, height, layout)
+}
+
+/// O calculo de `world_to_screen`, usado tambem por `Overlay.world_to_screen`.
+pub(crate) fn project(
+    matrix: [f64; 16],
+    pos: (f64, f64, f64),
+    width: f64,
+    height: f64,
+    layout: &str,
+) -> PyResult<Option<(f64, f64)>> {
     let (line, step) = match layout {
         "column" => (1, 4),
         "row" => (4, 1),
@@ -65,6 +76,7 @@ fn peekmem(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<process::Process>()?;
     m.add_class::<overlay::Overlay>()?;
+    m.add_class::<overlay::Image>()?;
     m.add_class::<structs::Struct>()?;
     input::register(m)?;
     m.add("MemoryAccessError", m.py().get_type::<error::MemoryAccessError>())?;

@@ -56,18 +56,18 @@ Desenha por cima de outra janela com Direct2D, sem dependências extras. Não
 aparece na barra de tarefas nem no Alt+Tab, não recebe foco, e o clique atravessa.
 
 ```python
-ov = pk.Overlay("Nome da janela")        # ou pk.Overlay(proc.pid)
-icon = ov.load_image("icone.png")        # carregue uma vez, fora do laço
+ov = pk.Overlay("game.exe")              # ou o título, o PID, ou pk.Overlay(proc)
 
-for _ in ov.frames():                    # para quando o alvo fecha
-    ov.rect(100, 100, 50, 80, 0xFF0000FF, thickness=2)   # cores em 0xRRGGBBAA
-    ov.circle(125, 90, 8, 0xFF0000FF, fill=True)
-    ov.line(0, 0, 200, 200, 0x00FF00FF)
-    ov.text(100, 185, "HP 100", size=14, font="Consolas")
-    ov.image(icon, 160, 100, 32, 32, opacity=0.8)  # o quadro sai na volta seguinte
+while ov.frame():                        # para quando o alvo fecha
+    ov.rect(100, 100, 50, 80, "red", thickness=2)
+    ov.circle(125, 90, 8, (255, 0, 0), fill=True)
+    ov.line(0, 0, 200, 200, "#00FF00")
+    ov.text(125, 185, "HP 100", align="center", outline=True)
+    ov.image("icone.png", 160, 100, 32, 32, opacity=0.8)  # carrega na primeira vez
 ```
 
-`ov.text_size(texto, size, font)` devolve `(largura, altura)`, útil para centralizar.
+Cores: nome (`"red"`), `"#RRGGBB"`, `(r, g, b)`, `(r, g, b, a)` ou `0xRRGGBBAA`; sem cor, branco.
+`ov.world_to_screen(matriz, pos)` leva uma posição 3D do jogo para o overlay.
 
 Só aparece com o alvo em primeiro plano; use `foreground_only=False` para mudar.
 Com `partial=True` basta um pedaço do título, desde que só uma janela o tenha.

@@ -25,17 +25,17 @@ try:
     fields = [world + ENTITIES_OFFSET + i * ENTITY_SIZE + f for i in range(count) for f in (0, 4, 8)]
     print(f"pid {pid}, world em {world:#x}, {count} entidades")
 
-    ov = pk.Overlay(pid)
-    for _ in ov.frames():
+    ov = pk.Overlay(proc)
+    while ov.frame():
         try:
             values = proc.read_many(fields, "float32")
         except pk.MemoryAccessError:
             break  # o jogo fechou no meio do quadro
         width, height = ov.size
         for x, y, hp in zip(values[0::3], values[1::3], values[2::3]):
-            color = 0x40FF40FF if hp > 50 else 0xFF4040FF
+            color = "lime" if hp > 50 else "red"
             ov.rect(x - 20, y - 20, 40, 40, color, thickness=2)
-            ov.line(width / 2, height, x, y + 20, 0xFFFFFF60)
-            ov.text(x - 20, y - 40, f"HP {hp:.0f}", size=14, color=color)
+            ov.line(width / 2, height, x, y + 20, (255, 255, 255, 96))
+            ov.text(x, y - 40, f"HP {hp:.0f}", color=color, align="center", outline=True)
 finally:
     game.kill()

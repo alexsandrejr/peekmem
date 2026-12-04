@@ -151,31 +151,55 @@ class Process:
     def scan_all(self, pattern: str, module: Optional[str] = None, *, start: Optional[int] = None,
                  size: Optional[int] = None, prot: Optional[Protection] = None) -> List[int]: ...
 
-class Overlay:
-    """Overlay transparente sobre uma janela. Cores em 0xRRGGBBAA."""
+# 0xRRGGBBAA, um nome ("red", "lime"...), "#RRGGBB", "#RRGGBBAA", (r, g, b) ou (r, g, b, a)
+Color = Union[int, str, Tuple[int, int, int], Tuple[int, int, int, int]]
+# PID, nome do executavel ("game.exe"), titulo da janela, ou objeto com .pid (pk.Process, Popen)
+WindowTarget = Union[int, str, "Process", Any]
 
-    # target: titulo da janela (str) ou PID (int); partial: basta um pedaco do titulo
-    def __init__(self, target: Union[str, int], foreground_only: bool = True,
-                 partial: bool = False) -> None: ...
+class Image:
+    """O que load_image devolve: serve em qualquer overlay."""
+    @property
+    def path(self) -> "os.PathLike[str]": ...
+    @property
+    def width(self) -> int: ...
+    @property
+    def height(self) -> int: ...
+
+class Overlay:
+    """Desenho transparente por cima de uma janela: while ov.frame(): ov.rect(...)"""
+
+    # partial: basta um pedaco do titulo; hwnd: a janela direto, no lugar de target
+    def __init__(self, target: Optional[WindowTarget] = None, foreground_only: bool = True, *,
+                 hwnd: Optional[int] = None, partial: bool = False) -> None: ...
     @property
     def size(self) -> Tuple[int, int]: ...
-    def frames(self) -> Iterator["Overlay"]:
-        """for _ in ov.frames(): comeca e desenha cada quadro sozinho."""
-    def begin(self) -> bool: ...
-    def end(self) -> None: ...
-    def rect(self, x: float, y: float, w: float, h: float, color: int,
+    def frame(self) -> bool:
+        """while ov.frame(): mostra o quadro anterior e comeca o proximo; False quando a janela fecha."""
+    def begin(self) -> bool:
+        """Jeito manual: comeca um quadro."""
+    def end(self) -> None:
+        """Jeito manual: mostra o quadro de begin()."""
+    def world_to_screen(self, matrix: Sequence[float], pos: Tuple[float, float, float],
+                        layout: Literal["column", "row"] = "column") -> Optional[Tuple[float, float]]:
+        """Como pk.world_to_screen, com o tamanho do overlay. None = atras da camera."""
+    def rect(self, x: float, y: float, width: float, height: float, color: Optional[Color] = None,
              thickness: float = 1.0, fill: bool = False) -> None: ...
-    def line(self, x1: float, y1: float, x2: float, y2: float, color: int,
+    def line(self, x1: float, y1: float, x2: float, y2: float, color: Optional[Color] = None,
              thickness: float = 1.0) -> None: ...
-    def circle(self, x: float, y: float, radius: float, color: int,
+    def circle(self, x: float, y: float, radius: float, color: Optional[Color] = None,
                thickness: float = 1.0, fill: bool = False) -> None: ...
     def text(self, x: float, y: float, text: str, size: float = 14.0,
-             color: int = 0xFFFFFFFF, font: str = "Segoe UI") -> None: ...
+             color: Optional[Color] = None, font: str = "Segoe UI",
+             align: Literal["left", "center", "right"] = "left",
+             outline: Union[bool, Color, None] = None) -> None:
+        """outline=True: contorno preto de 1 px (ou passe a cor)."""
     def text_size(self, text: str, size: float = 14.0,
                   font: str = "Segoe UI") -> Tuple[float, float]: ...
-    def load_image(self, path: Union[str, "os.PathLike[str]"]) -> int: ...
-    def image(self, id: int, x: float, y: float, w: Optional[float] = None,
-              h: Optional[float] = None, opacity: float = 1.0) -> None: ...
+    def load_image(self, path: Union[str, "os.PathLike[str]"]) -> Image:
+        """Opcional: carrega antes e diz o tamanho. image("x.png", ...) tambem carrega."""
+    def image(self, image: Union[str, "os.PathLike[str]", Image], x: float, y: float,
+              width: Optional[float] = None, height: Optional[float] = None,
+              opacity: float = 1.0) -> None: ...
 
 Key = Union[str, int]
 Button = Literal["left", "right", "middle", "x1", "x2"]
@@ -226,8 +250,8 @@ Step = Union[str, float, Tuple[Any, ...], Callable[[], Any]]
 class Input:
     """Teclado e mouse de uma janela: alvo.mouse e alvo.keyboard."""
 
-    # target: titulo (str) ou PID (int); sem target nem hwnd, o Windows inteiro
-    def __init__(self, target: Union[str, int, None] = None, method: Optional[Method] = None, *,
+    # target: como no Overlay; sem target nem hwnd, o Windows inteiro
+    def __init__(self, target: Optional[WindowTarget] = None, method: Optional[Method] = None, *,
                  hwnd: Optional[int] = None, partial: bool = False, child: bool = True) -> None: ...
     @property
     def mouse(self) -> Mouse: ...

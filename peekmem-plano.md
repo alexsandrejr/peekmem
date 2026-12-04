@@ -290,6 +290,32 @@ ponteiros. Decidido com o usuário:
   120 µs contra 254 µs do loop em Python, `walk` 203 µs contra 267 µs. Num processo
   externo cada syscall custa mais, então juntar leituras ganha mais.
 
+### 5.9 Overlay mais fácil, 0.10.0 (2026-12-04)
+
+Pedido do usuário: rever o overlay com a mesma regra da 0.8.0 (nomes amigáveis, uso fácil).
+O `for _ in ov.frames()` incomodava. Decidido com o usuário:
+- **`while ov.frame():`** no lugar de `frames()`, que saiu (com a classe `Frames`). `frame()`
+  mostra o quadro anterior e começa o próximo; `begin`/`end` ficam como jeito manual e
+  zeram o estado do `frame()`. O quadro em que se sai com `break` não é mostrado.
+- **Alvo igual ao do `Process`:** `Target` (em `window.rs`, vale também para o `Input`)
+  aceita o nome do `.exe` e qualquer objeto com `.pid` (`pk.Process`, `subprocess.Popen`).
+  Texto terminado em `.exe` é primeiro procurado como processo; com vários processos do mesmo
+  nome, vale a maior janela entre todos (launcher + jogo). Se nenhum processo tiver o nome,
+  procura como título. O `Overlay` ganhou `hwnd=`, e `partial` passou a ser só por nome, como
+  no `Input`.
+- **Cores:** `0xRRGGBBAA`, nome do CSS (`"green"` é 0x008000; o verde forte é `"lime"`),
+  `"#RRGGBB"`, `"#RRGGBBAA"`, `(r, g, b)` e `(r, g, b, a)`. Sem cor, branco. `True` é
+  recusado (é `int` no Python).
+- **Imagem pelo caminho:** `image("seta.png", ...)` decodifica na primeira vez e guarda por
+  caminho. `load_image` virou opcional e devolve `pk.Image` (`path`, `width`, `height`), que
+  serve em qualquer overlay porque leva o caminho, não um índice.
+- **Sem abreviar:** `w, h` viraram `width, height` (`rect` e `image`); `rect` ficou (termo de
+  todas as bibliotecas de desenho).
+- **`text(..., align="center"|"right")`:** mede com o DirectWrite e desloca o `x`.
+- **`text(..., outline=True)`:** o texto repetido 1 px nas 8 direções, em preto (ou na cor
+  dada), por baixo do texto.
+- **`ov.world_to_screen(matrix, pos)`:** a função solta com o `ov.size`.
+
 ---
 
 ## 6. Validação funcional (2026-12-02, Linux)

@@ -1,4 +1,4 @@
-# peekmem 0.9.0: todas as funções
+# peekmem 0.10.0: todas as funções
 
 | Seção | Para quê |
 |---|---|
@@ -26,9 +26,9 @@ vida = proc.read_float32(base + 0x10)
 proc.write_float32(base + 0x10, 100.0)
 
 # Overlay
-ov = pk.Overlay("Título da janela")
-for _ in ov.frames():
-    ov.text(10, 10, "Vida: 100")
+ov = pk.Overlay("game.exe")
+while ov.frame():
+    ov.text(10, 10, "Vida: 100", outline=True)
 
 # Teclado e mouse de uma janela
 jogo = pk.Input("Título da janela")
@@ -49,7 +49,7 @@ pk.mouse.position               # (x, y) do cursor na tela
 | `pk.list_windows(parent=None)` | Janelas visíveis; com `parent` (um `hwnd`), os controles dentro dela | `[(hwnd, pid, classe, título), ...]` |
 | `pk.mouse` | O mouse do Windows inteiro ([Mouse](#mouse)) | |
 | `pk.keyboard` | O teclado do Windows inteiro ([Teclado](#teclado)) | |
-| `pk.__version__` | Versão instalada | `"0.9.0"` |
+| `pk.__version__` | Versão instalada | `"0.10.0"` |
 
 ### Posição 3D na tela
 
@@ -301,47 +301,49 @@ proc.scan_all("88 77 66 55", prot="rw-")
 ## Overlay
 
 ```python
-pk.Overlay(target, foreground_only=True, partial=False)
+pk.Overlay(target, foreground_only=True, *, hwnd=None, partial=False)
 ```
 
 | Parâmetro | O que é |
 |---|---|
-| `target` | Título da janela (`"Meu Jogo"`) ou PID (`1234`) |
+| `target` | Nome do executável (`"game.exe"`), título da janela (`"Meu Jogo"`), PID (`1234`) ou o processo aberto (`proc`) |
 | `foreground_only` | `True`: só aparece com a janela em primeiro plano |
+| `hwnd` | A janela direto pelo número, no lugar de `target` |
 | `partial` | `True`: basta um pedaço do título, se só uma janela o tiver |
 
-Use o overlay só na thread que o criou.
+Com o nome do executável, vale a maior janela entre os processos com esse nome (launcher e jogo,
+por exemplo). Use o overlay só na thread que o criou.
 
 ### Cada quadro
 
 ```python
-for _ in ov.frames():
-    ov.rect(10, 10, 50, 50, 0xFF0000FF)
+ov = pk.Overlay("game.exe")
+while ov.frame():
+    ov.rect(10, 10, 50, 50, "red")
 ```
 
 | Função | O que faz |
 |---|---|
-| `frames()` | Cada volta do `for` é um quadro: começa, você desenha, e ele mostra na volta seguinte. Para quando a janela fecha |
+| `frame()` | Mostra o quadro anterior e começa o próximo. Devolve `False` quando a janela fecha |
 | `ov.size` | `(largura, altura)` da área da janela |
-| `begin()` | O jeito manual: começa um quadro; devolve `False` quando a janela fechou |
-| `end()` | Mostra o quadro de `begin()` e espera o monitor (vsync) |
+| `begin()` / `end()` | O jeito manual: `begin()` começa um quadro e `end()` mostra |
 
-O quadro em que você sai do `for` com `break` não é mostrado.
+O quadro em que você sai do `while` com `break` não é mostrado.
 
 ### Desenhar
 
-Dentro do `for` (ou entre `begin()` e `end()`). O ponto `(0, 0)` é o canto de cima, à esquerda, da
-área da janela.
+Dentro do `while`. O ponto `(0, 0)` é o canto de cima, à esquerda, da área da janela.
 
 ```python
-rect(x, y, w, h, color, thickness=1.0, fill=False)
-line(x1, y1, x2, y2, color, thickness=1.0)
-circle(x, y, radius, color, thickness=1.0, fill=False)
-text(x, y, text, size=14.0, color=0xFFFFFFFF, font="Segoe UI")
-image(id, x, y, w=None, h=None, opacity=1.0)
+rect(x, y, width, height, color="white", thickness=1.0, fill=False)
+line(x1, y1, x2, y2, color="white", thickness=1.0)
+circle(x, y, radius, color="white", thickness=1.0, fill=False)
+text(x, y, text, size=14.0, color="white", font="Segoe UI", align="left", outline=None)
+image("arquivo.png", x, y, width=None, height=None, opacity=1.0)
 
-load_image(path)                                # devolve o id usado em image
 text_size(text, size=14.0, font="Segoe UI")     # devolve (largura, altura)
+load_image("arquivo.png")                       # opcional: carrega antes; tem .width e .height
+world_to_screen(matrix, pos)                    # posição 3D -> (x, y) no overlay, ou None
 ```
 
 | Função | O que faz |
@@ -349,20 +351,26 @@ text_size(text, size=14.0, font="Segoe UI")     # devolve (largura, altura)
 | `rect` | Retângulo; `(x, y)` é o canto de cima, à esquerda |
 | `line` | Linha de `(x1, y1)` a `(x2, y2)` |
 | `circle` | Círculo; `(x, y)` é o centro |
-| `text` | Texto |
-| `image` | Imagem; sem `w` e `h`, no tamanho original; `opacity` de 0.0 a 1.0 |
-| `load_image` | Carrega PNG, JPEG, BMP...; faça uma vez, fora do laço |
-| `text_size` | Espaço que o texto ocupa, útil para centralizar |
+| `text` | Texto. `align="center"`: `x` é o meio do texto; `"right"`: o fim. `outline=True`: contorno preto, legível em qualquer fundo (ou passe a cor do contorno) |
+| `image` | Imagem (PNG, JPEG, BMP...). Carrega o arquivo na primeira vez e guarda. Sem `width` e `height`, no tamanho original; `opacity` de 0.0 a 1.0 |
+| `load_image` | Carrega antes de desenhar, para saber o tamanho ou pegar erro cedo. Opcional |
+| `text_size` | Espaço que o texto ocupa |
+| `world_to_screen` | Como [`pk.world_to_screen`](#posição-3d-na-tela), já com o tamanho do overlay |
 
 `thickness` é a espessura da linha, e `fill=True` preenche.
 
-**Cores** são `0xRRGGBBAA` (vermelho, verde, azul, opacidade):
+**Cores** podem ser escritas de vários jeitos:
 
-| Cor | Valor | Cor | Valor |
-|---|---|---|---|
-| Vermelho | `0xFF0000FF` | Branco | `0xFFFFFFFF` |
-| Verde | `0x00FF00FF` | Preto | `0x000000FF` |
-| Azul | `0x0000FFFF` | Vermelho meio transparente | `0xFF000080` |
+| Jeito | Exemplo |
+|---|---|
+| Nome | `"red"`, `"lime"`, `"white"` |
+| Hexadecimal | `"#FF0000"`, ou `"#FF000080"` com opacidade |
+| Tupla | `(255, 0, 0)`, ou `(255, 0, 0, 128)` com opacidade |
+| Número | `0xFF0000FF` (`0xRRGGBBAA`) |
+
+Nomes: `white`, `black`, `red`, `green`, `lime`, `blue`, `yellow`, `cyan`, `magenta`, `orange`,
+`purple`, `pink`, `gray`, `transparent`. Os valores são os do CSS: `"green"` é verde-escuro, e o
+verde forte é `"lime"`. A opacidade vai de 0 (invisível) a 255.
 
 ## Teclado e mouse
 
@@ -380,7 +388,7 @@ pk.Input(target=None, method=None, *, hwnd=None, partial=False, child=True)
 
 | Parâmetro | O que é |
 |---|---|
-| `target` | Título da janela ou PID |
+| `target` | Como no [Overlay](#overlay): `"game.exe"`, título, PID ou `proc` |
 | `method` | Como enviar ([tabela abaixo](#qual-método-usar)) |
 | `hwnd` | A janela direto pelo número, no lugar de `target` |
 | `partial` | `True`: basta um pedaço do título, se só uma janela o tiver |

@@ -50,6 +50,34 @@ def pixel(x, y):
     c = g.GetPixel(dc, ox + x, oy + y) & 0xFFFFFF  # 0xBBGGRR
     return (c & 0xFF) << 16 | (c & 0xFF00) | c >> 16
 
+for f in ("CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject"):
+    getattr(g, f).restype = P
+g.CreateCompatibleDC.argtypes = [P]
+g.CreateCompatibleBitmap.argtypes = [P, ctypes.c_int, ctypes.c_int]
+g.SelectObject.argtypes = [P, P]
+g.BitBlt.argtypes = [P] + [ctypes.c_int] * 4 + [P, ctypes.c_int, ctypes.c_int, wt.DWORD]
+g.GetDIBits.argtypes = [P, P, wt.UINT, wt.UINT, P, P, wt.UINT]
+g.DeleteObject.argtypes = [P]
+g.DeleteDC.argtypes = [P]
+def grab(x0, y0, x1, y1):
+    """Captura a regiao de uma vez (GetPixel ponto a ponto e lento); devolve px(x, y) -> 0xRRGGBB."""
+    ox, oy = origin()
+    w, h = x1 - x0, y1 - y0
+    mem = g.CreateCompatibleDC(dc)
+    bmp = g.CreateCompatibleBitmap(dc, w, h)
+    old = g.SelectObject(mem, bmp)
+    g.BitBlt(mem, 0, 0, w, h, dc, ox + x0, oy + y0, 0x00CC0020)  # SRCCOPY
+    info = struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)  # BITMAPINFOHEADER, de cima para baixo
+    hdr = ctypes.create_string_buffer(info, 40 + 12)
+    buf = ctypes.create_string_buffer(w * h * 4)
+    g.GetDIBits(mem, bmp, 0, h, buf, hdr, 0)
+    g.SelectObject(mem, old); g.DeleteObject(bmp); g.DeleteDC(mem)
+    raw = buf.raw
+    def px(x, y):
+        i = ((y - y0) * w + (x - x0)) * 4  # BGRA
+        return raw[i + 2] << 16 | raw[i + 1] << 8 | raw[i]
+    return px
+
 u.GetWindowThreadProcessId.argtypes = [P, P]
 u.SetForegroundWindow.argtypes = [P]
 u.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
@@ -99,23 +127,26 @@ try:
     tmp = tempfile.mkdtemp()
     png(os.path.join(tmp, "á.png"), (255, 0, 255, 255))
     png(os.path.join(tmp, "b.png"), (255, 0, 0, 128))
-    img, half = (ov.load_image(os.path.join(tmp, n)) for n in ("á.png", "b.png"))
+    img = ov.load_image(os.path.join(tmp, "á.png"))
+    half = os.path.join(tmp, "b.png")  # sem load_image: image() carrega pelo caminho
+    check("load_image: tamanho", (img.width, img.height), (4, 4))
     def frames(n=20):
         for _ in range(n):
-            if not ov.begin(): return False
-            ov.rect(50, 50, 60, 60, 0xFF0000FF, fill=True)
-            ov.rect(150, 50, 60, 60, 0x00FF00FF, thickness=4)
-            ov.line(50, 200, 350, 200, 0xFFFF00FF, 5)
-            ov.rect(250, 50, 60, 60, 0xFF000080, fill=True)  # meio transparente
+            if not ov.frame(): return False
+            ov.rect(50, 50, 60, 60, "red", fill=True)
+            ov.rect(150, 50, 60, 60, (0, 255, 0), thickness=4)
+            ov.line(50, 200, 350, 200, "#FFFF00", 5)
+            ov.rect(250, 50, 60, 60, (255, 0, 0, 128), fill=True)  # meio transparente
             ov.text(50, 230, "HP 100", 24)
             ov.image(img, 50, 130, 40, 40)
             ov.image(img, 110, 130)  # tamanho original: 4x4
-            ov.image(half, 320, 130, 40, 40)
+            ov.image(half, 320, 130, width=40, height=40)
             ov.image(img, 350, 60, 40, 40, opacity=0.5)
             ov.circle(180, 150, 20, 0x00FFFFFF, fill=True)
-            ov.circle(280, 150, 20, 0x00FFFFFF, thickness=4)
+            ov.circle(280, 150, 20, "cyan", thickness=4)
             ov.text(200, 230, "WWWW", 24, font=FONT)
-            ov.end()
+            ov.rect(10, 270, 20, 20, fill=True)  # sem cor: branco
+        ov.end()  # mostra o ultimo quadro antes de conferir
         return True
     check("begin com alvo vivo", frames(), True)
     time.sleep(0.2)
@@ -134,9 +165,25 @@ try:
     check("imagem com alpha", abs((c >> 16) - 128) < 4 and abs((c & 255) - 127) < 4, True)
     c = pixel(370, 80)
     check("imagem com opacity", abs((c >> 16) - 128) < 4 and (c & 255) > 250, True)
+    check("cor padrao: branco", hex(pixel(20, 280)), hex(0xFFFFFF))
+    check("imagem pelo caminho: cache", ov.load_image(half).path.name, "b.png")
+    for name, bad, exc in [("cor nome desconhecido", "vermelhoo", ValueError), ("cor hex curto", "#FFF", ValueError),
+                           ("cor tupla 2 itens", (1, 2), ValueError), ("cor fora de 0..255", (300, 0, 0), ValueError),
+                           ("cor bool", True, ValueError), ("cor int negativo", -1, ValueError),
+                           ("cor de tipo errado", 1.5, TypeError)]:
+        try:
+            ov.rect(0, 0, 1, 1, bad); check(name, "sem excecao", exc.__name__)
+        except exc as e:
+            check(name, type(e).__name__, exc.__name__)
+    try:
+        ov.text(0, 0, "x", align="middle"); check("align invalido", "sem excecao", "ValueError")
+    except ValueError as e:
+        check("align invalido", "ValueError", "ValueError"); print("        ->", e)
+    frames(); time.sleep(0.2)  # redesenha: os erros acima podem ter anotado algo
     for name, fn, exc in [("imagem inexistente", lambda: ov.load_image("nao_existe.png"), RuntimeError),
                           ("arquivo que nao e imagem", lambda: ov.load_image(__file__), RuntimeError),
-                          ("id de imagem invalido", lambda: ov.image(99, 0, 0), ValueError)]:
+                          ("imagem de tipo errado", lambda: ov.image(99, 0, 0), TypeError),
+                          ("imagem inexistente em image()", lambda: ov.image("nao_existe.png", 0, 0), RuntimeError)]:
         try:
             fn(); check(name, "sem excecao", exc.__name__)
         except exc as e:
@@ -156,6 +203,28 @@ try:
     column = lambda x: any(ink(pixel(x, y)) for y in range(232, 264))
     right = 200 + round(tw)
     check("text_size bate com a tela", (any(column(x) for x in range(right - 8, right)), any(column(x) for x in range(right + 2, right + 10))), (True, False))
+    TX = (100, 230, 320, 270)  # regiao em volta do texto dos testes abaixo
+    def text_frame(**kw):
+        """Desenha so o texto e devolve a captura da regiao."""
+        for _ in range(10):
+            ov.frame(); ov.text(200, 236, "WWWW", 24, font=FONT, **kw)
+        ov.end(); time.sleep(0.3)
+        return grab(*TX)
+    def ink_columns(px):
+        cols = [x for x in range(TX[0], TX[2]) if any(ink(px(x, y)) for y in range(TX[1], TX[3]))]
+        return (cols[0], cols[-1]) if cols else None
+    left = ink_columns(text_frame())
+    check("align left: comeca no x", left is not None and abs(left[0] - 200) <= 3, True)
+    center = ink_columns(text_frame(align="center"))
+    check("align center", center is not None and abs((center[0] + center[1]) / 2 - 200) <= 3, True)
+    right_ = ink_columns(text_frame(align="right"))
+    check("align right", right_ is not None and abs(right_[1] - 200) <= 3, True)
+    def count(px, test):
+        return sum(test(px(x, y)) for x in range(TX[0], TX[2]) for y in range(TX[1], TX[3]))
+    dark = lambda c: c & 0xFF < 0x40  # azul baixo: preto (ou vermelho) por cima do alvo azul
+    check("sem outline: nada escuro", count(text_frame(), dark), 0)
+    check("outline=True desenha contorno", count(text_frame(outline=True), dark) > 10, True)
+    check("outline com cor", count(text_frame(outline="red"), lambda c: c == 0xFF0000) > 10, True)
     try:
         ov.text_size("x", 0); check("text_size invalido", "sem excecao", "ValueError")
     except ValueError:
@@ -186,6 +255,33 @@ try:
     ov2 = pk.Overlay(pid.value, foreground_only=False); ov2.begin()
     check("alvo por PID", ov2.size, ov.size)
     del ov2
+    ov3 = pk.Overlay(pk.Process(pid.value), foreground_only=False); ov3.begin()
+    check("alvo por pk.Process", ov3.size, ov.size)
+    del ov3
+    ov4 = pk.Overlay(proc, foreground_only=False); ov4.begin()  # subprocess.Popen tem .pid
+    check("alvo por Popen", ov4.size, ov.size)
+    del ov4
+    exe = os.path.basename(sys.executable)  # o alvo roda no mesmo python.exe; o teste em si nao tem janela
+    try:
+        pk.Overlay(exe, foreground_only=False).begin(); check("alvo por nome do .exe", "ok", "ok")
+    except RuntimeError as e:
+        check("alvo por nome do .exe", str(e), "ok")
+    ov5 = pk.Overlay(hwnd=tgt, foreground_only=False); ov5.begin()
+    check("alvo por hwnd", ov5.size, ov.size)
+    del ov5
+    try:
+        pk.Overlay(TITLE, hwnd=tgt); check("target e hwnd juntos", "sem excecao", "ValueError")
+    except ValueError:
+        check("target e hwnd juntos", "ValueError", "ValueError")
+    try:
+        pk.Overlay("nao_existe_xyz.exe"); check("exe inexistente", "sem excecao", "RuntimeError")
+    except RuntimeError as e:
+        check("exe inexistente", "not found" in str(e), True); print("        ->", e)
+    # world_to_screen do overlay usa ov.size; a identidade leva (0, 0, 0.5) ao centro
+    I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    wx, wy = ov.world_to_screen(I, (0, 0, 0.5))
+    check("world_to_screen do overlay", (wx, wy), (ov.size[0] / 2, ov.size[1] / 2))
+    check("world_to_screen = funcao solta", ov.world_to_screen(I, (0.5, 0.5, 0)), pk.world_to_screen(I, (0.5, 0.5, 0), *ov.size))
     try:
         pk.Overlay(999999); check("PID sem janela", "sem excecao", "RuntimeError")
     except RuntimeError as e:
@@ -226,14 +322,13 @@ try:
     check("segue o tamanho", ov.size, (rc.right, rc.bottom))
     check("pixel apos resize", hex(pixel(80, 80)), hex(0xFF0000))
     n = 0
-    for f in ov.frames():  # o quadro em que sai do for nao e desenhado
+    while ov.frame():  # o quadro em que sai com break nao e desenhado
         n += 1
-        if n == 1: check("frames() devolve o overlay", f is ov, True)
-        f.rect(50, 50, 60, 60, 0x00FF00FF, fill=True)
+        ov.rect(50, 50, 60, 60, "lime", fill=True)
         if n == 5: break
-    del f  # a variavel do for tambem segura o overlay
     time.sleep(0.2)
-    check("frames() desenha", hex(pixel(80, 80)), hex(0x00FF00))
+    check("frame() desenha", hex(pixel(80, 80)), hex(0x00FF00))
+    check("frames() saiu", hasattr(ov, "frames"), False)
     u.ShowWindow(tgt, 6); time.sleep(0.5)
     check("minimizado: begin True", frames(3), True)
     check("minimizado: escondido", bool(u.IsWindowVisible(hov)), False)
@@ -241,7 +336,7 @@ try:
     check("restaurado: visivel", bool(u.IsWindowVisible(hov)), True)
     proc.terminate(); proc.wait(); time.sleep(0.3)
     check("alvo fechou: begin False", ov.begin(), False)
-    check("alvo fechou: frames() vazio", list(ov.frames()), [])
+    check("alvo fechou: frame() False", ov.frame(), False)
     del ov
     check("janela destruida", u.FindWindowW("peekmem_overlay", None), None)
     try:

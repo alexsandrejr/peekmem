@@ -49,8 +49,13 @@ fn windows_by_title(part: &str) -> Vec<(String, HWND)> {
 
 /// Maior janela visivel e sem dono de um processo.
 fn window_of_pid(pid: u32) -> Option<HWND> {
-    struct Search {
-        pid: u32,
+    window_of_pids(&[pid])
+}
+
+/// Maior janela visivel e sem dono entre estes processos.
+fn window_of_pids(pids: &[u32]) -> Option<HWND> {
+    struct Search<'a> {
+        pids: &'a [u32],
         best: Option<(i64, HWND)>,
     }
     unsafe extern "system" fn visit(h: HWND, lp: LPARAM) -> BOOL {
@@ -60,7 +65,7 @@ fn window_of_pid(pid: u32) -> Option<HWND> {
             GetWindowThreadProcessId(h, Some(&mut owner_pid));
             let mut rc = RECT::default();
             // GetWindow da erro quando nao ha dono, que e o que queremos.
-            if owner_pid == s.pid
+            if s.pids.contains(&owner_pid)
                 && IsWindowVisible(h).as_bool()
                 && GetWindow(h, GW_OWNER).is_err()
                 && GetWindowRect(h, &mut rc).is_ok()
@@ -73,24 +78,52 @@ fn window_of_pid(pid: u32) -> Option<HWND> {
         }
         TRUE
     }
-    let mut s = Search { pid, best: None };
+    let mut s = Search { pids, best: None };
     unsafe {
         let _ = EnumWindows(Some(visit), LPARAM(&mut s as *mut Search as isize));
     }
     s.best.map(|(_, h)| h)
 }
 
-/// Alvo: titulo da janela ou PID.
+/// Alvo: PID, nome do executavel ("game.exe"), titulo da janela, ou qualquer objeto
+/// com `.pid` (`pk.Process`, `subprocess.Popen`).
 #[derive(FromPyObject)]
 pub enum Target {
     Pid(u32),
     Title(String),
+    Process {
+        #[pyo3(attribute("pid"))]
+        pid: u32,
+    },
 }
 
-/// Janela do alvo. Com `partial` basta um pedaco do titulo, sem ambiguidade.
+/// O texto termina em ".exe"? Entao pode ser o nome de um processo.
+fn exe_name(t: &str) -> bool {
+    t.len() > 4 && t.is_char_boundary(t.len() - 4) && t[t.len() - 4..].eq_ignore_ascii_case(".exe")
+}
+
+/// Janela do alvo. Com `partial` basta um pedaco do titulo, sem ambiguidade. Um texto
+/// terminado em ".exe" e primeiro procurado como processo, e depois como titulo.
 pub fn find(target: Target, partial: bool) -> PyResult<HWND> {
+    if let Target::Title(t) = &target {
+        if exe_name(t) {
+            // Pode haver varios (launcher e jogo, varias copias): a maior janela entre eles.
+            let pids: Vec<u32> = crate::raw::processes()?
+                .into_iter()
+                .filter(|(_, exe)| exe.eq_ignore_ascii_case(t))
+                .map(|(pid, _)| pid)
+                .collect();
+            if !pids.is_empty() {
+                return window_of_pids(&pids).ok_or_else(|| {
+                    PyRuntimeError::new_err(format!("{t} is running but has no visible window"))
+                });
+            }
+        }
+    }
     let (found, what) = match target {
-        Target::Pid(pid) => (window_of_pid(pid), format!("no visible window for pid {pid}")),
+        Target::Pid(pid) | Target::Process { pid } => {
+            (window_of_pid(pid), format!("no visible window for pid {pid}"))
+        }
         Target::Title(t) if partial => {
             let hits = windows_by_title(&t);
             if hits.len() > 1 {
