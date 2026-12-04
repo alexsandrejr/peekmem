@@ -23,7 +23,10 @@ many = (ctypes.c_uint64 * 6)(*[0x0F1E2D3C4B5A6978, 0x8796A5B4C3D2E1F0] * 3)
 wbuf = (ctypes.c_uint8 * 64)()
 wide = ctypes.create_unicode_buffer("Olá, 世界")
 
-# entidades (Struct): tres nos de uma lista ligada, num vetor seguido
+# entidades (Struct): tres nos de uma lista ligada, num vetor seguido. Os offsets
+# comentados sao os de 64 bits; num Python de 32 bits os ponteiros tem 4 bytes e o
+# layout muda (o struct32_test.py le os offsets do info).
+P = ctypes.sizeof(ctypes.c_void_p)
 class Ent(ctypes.Structure):
     _fields_ = [("next", ctypes.c_void_p),      # 0
                 ("id", ctypes.c_uint32),        # 8
@@ -34,8 +37,8 @@ class Ent(ctypes.Structure):
                 ("name", ctypes.c_char * 16),   # 36
                 ("pname", ctypes.c_char_p),     # 56
                 ("gcc", ctypes.c_size_t * 2),   # 64: letras, tamanho
-                ("msvc", ctypes.c_uint8 * 32)]  # 80: 16 bytes, tamanho, capacidade
-assert ctypes.sizeof(Ent) == 112 and Ent.msvc.offset == 80
+                ("msvc", ctypes.c_uint8 * (16 + 2 * P))]  # 80: 16 bytes, tamanho, capacidade
+assert P == 4 or (ctypes.sizeof(Ent) == 112 and Ent.msvc.offset == 80)
 ents = (Ent * 3)()
 keep = []  # textos vivos
 def cstr(b):
@@ -50,16 +53,19 @@ for i, (n, hp, owner) in enumerate([(b"Pikachu", 35, b"Ash"), (b"Charmander", 39
     e.pname = ctypes.cast(cstr(n.upper()), ctypes.c_char_p)
     g = cstr(n + b"-gcc")  # o tamanho corta o "-gcc": prova que vale o tamanho, nao o zero
     e.gcc[0], e.gcc[1] = ctypes.addressof(g), len(n)
-    m = bytearray(32)
+    m = bytearray(16 + 2 * P)
     if len(owner) < 16:  # curta: dentro do objeto
         m[:len(owner)] = owner; cap = 15
     else:
-        m[:8] = ctypes.addressof(cstr(owner)).to_bytes(8, "little"); cap = 31
-    m[16:24], m[24:32] = len(owner).to_bytes(8, "little"), cap.to_bytes(8, "little")
+        m[:P] = ctypes.addressof(cstr(owner)).to_bytes(P, "little"); cap = 31
+    m[16:16 + P], m[16 + P:] = len(owner).to_bytes(P, "little"), cap.to_bytes(P, "little")
     e.msvc[:] = m
 
 info = {
     "ents":  ctypes.addressof(ents),
+    "ent_size": ctypes.sizeof(Ent),
+    "ent_offsets": {name: getattr(Ent, name).offset for name, _ in Ent._fields_},
+    "pointer_size": P,
     "pid":   os.getpid(),
     "f32":   ctypes.addressof(f32),
     "i32":   ctypes.addressof(i32),

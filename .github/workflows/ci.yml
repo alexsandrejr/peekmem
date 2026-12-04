@@ -93,3 +93,26 @@ jobs:
       - run: python tests/input_test.py
         env:
           PYTHONIOENCODING: utf-8
+
+  # pk.Struct contra um alvo de 32 bits: o peekmem (64 bits) le um Python x86.
+  struct32:
+    needs: wheel
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: py32
+        with:
+          python-version: "3.12"
+          architecture: x86
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel
+          path: dist
+      - run: python -m pip install --no-index --find-links dist peekmem
+      - run: python tests/struct32_test.py "${{ steps.py32.outputs.python-path }}"
+        env:
+          PYTHONIOENCODING: utf-8
