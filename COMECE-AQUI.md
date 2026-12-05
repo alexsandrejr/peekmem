@@ -5,52 +5,49 @@ Documento de retomada. Leia este primeiro; o detalhamento técnico está em
 
 ---
 
-## Para retomar (04/12/2026)
+## Para retomar (05/12/2026)
 
-**Estado:** 0.11.0 publicada no PyPI e na `main` (`966264f`). CI toda verde (memória 209,
-overlay 76, entrada 148, struct32 23); conferida em venv limpo com a wheel do PyPI: memória
-209/209, overlay 75/75 e 76/76 (numa terceira rodada, "outline com cor" falhou uma vez e
-passou nas duas seguintes: ficar de olho). Árvore limpa, sem branch aberta.
-A 0.10.0 (overlay mais fácil) saiu no mesmo dia.
+**Estado:** 0.12.0 publicada no PyPI e na `main` (`222a9f7`). CI toda verde (memória 290 nos
+Pythons 3.8, 3.12, 3.13 e 3.14, entrada 148, overlay 76, janela 39, struct32 23); conferida
+em venv limpo com a wheel do PyPI: memória 290/290, janela 39/39 (a de entrada não, porque
+move o cursor: passou na CI). Árvore limpa, sem branch aberta. Desta vez o commit foi direto
+na `main`, sem branch (ver "Como trabalhamos").
 
-**0.11.0, ponteiro que segue o alvo** (seção 5.10 do plano): `"pointer"`, `read_pointer`,
-`follow` e o `"pointer"` do `Struct` usam 4 bytes num processo de 32 bits. Achado pelo teste
-novo de 32 bits (`tests/struct32_test.py`, job `struct32` na CI).
+**0.12.0, pedidos do bot** (seção 5.11 do plano): o pxg-bot passou a usar o peekmem para
+memória, `Input`, `Overlay` e `list_windows`; sobrava um arquivo com `ctypes`. Feito um item
+por vez, com a assinatura aprovada pelo usuário antes do seguinte, sem mudar o que existia:
+- `Input.capture(region=None)` (`src/capture.rs`): `(largura, altura, bytearray BGRA)`,
+  `None` se minimizada; funciona atrás de outras janelas e com janela da GPU; 26 ms a
+  1920×1038; não vaza GDI (`tests/window_test.py`, novo).
+- `Input.client_size`, `is_minimized`, `exists`.
+- `Process.write_array`; `align=` no `scan`/`scan_all`; `scan_value(value, type, ...)`.
+- `regions(detail=True)` com o tipo (`"private"`, `"image"`, `"mapped"`) e `kind=` nas buscas.
+- `Struct(..., oversize="empty")` e `Process.read_gcc_string`.
 
-**0.10.0, overlay** (seção 5.9 do plano):
-`while ov.frame():` (o `frames()` saiu), alvo igual ao do `Process` (`"game.exe"`, `proc`,
-`hwnd=`; vale também para o `pk.Input`), cores por nome/hex/tupla com branco como padrão,
-`ov.image("x.png", ...)` direto (o `load_image` devolve `pk.Image`), `width`/`height` no
-lugar de `w`/`h`, `text(..., align="center", outline=True)` e `ov.world_to_screen(matrix, pos)`.
-
-**Rodada anterior (0.8.0 e 0.9.0):** nomes por extenso; `pk.Struct` com `read_struct`,
-`read_structs`, `read_struct_array`, `walk` e `write_struct` (seções 5.7 e 5.8).
+**Rodadas anteriores:** 0.11.0, `"pointer"` segue o alvo (4 bytes num processo de 32 bits,
+seção 5.10); 0.10.0, overlay mais fácil (`while ov.frame():`, cores por nome, `ov.image`,
+seção 5.9); 0.8.0 e 0.9.0, nomes por extenso e `pk.Struct` (seções 5.7 e 5.8).
 
 **Próximos passos (o usuário ainda não escolheu; pergunte antes de começar):**
-1. **Conferir no PXG de verdade.** A CI de 32 bits já passou. O prompt entregue ao usuário
-   para o Claude do pxg-bot pedia `peekmem==0.10.0` com `"pointer"`/`read_pointer`, o que
-   só funciona a partir da 0.11.0: trocar para `peekmem>=0.11.0`. É o maior ponto cego: os testes só rodam
-   contra um processo de 64 bits, então os ponteiros de 4 bytes de `pointer_string`,
-   `gcc_string` e `msvc_string` nunca rodaram. Dois jeitos:
-   - um script só de leitura com `walk` nas criaturas do PXG, conferindo com o pxg-bot. Exige
-     o PXG aberto. Layout em `pxg-bot/jogo/criaturas.py`: nó +0 próximo, +4 id, +8 criatura;
-     nome em `std::string` do GCC;
-   - na CI, subir o `tests/target_proc.py` num Python de 32 bits.
-2. **Migrar o pxg-bot para o peekmem** (opcional, só se o usuário pedir). Hoje ele usa o
-   pyMeow, campo por campo. O pxg-bot não foi alterado.
-3. **Campo que aponta para outra `Struct`** (entidade dentro de entidade). Ficou fora da
-   primeira versão; melhor fazer depois do passo 1.
-4. **Validações antigas:** teclado e mouse em jogo real, `world_to_screen` com a matriz de um
-   jogo, overlay com vários monitores, DPI misto e queda da GPU.
-5. **Detalhe:** o `tests/run_test.py` termina com um `ResourceWarning` de arquivo não fechado.
+1. **pxg-bot:** trocar o `ctypes` que sobrou pelas funções da 0.12.0 (`peekmem>=0.12.0`).
+   É no outro projeto: só se o usuário pedir.
+2. **Campo que aponta para outra `Struct`** (entidade dentro de entidade).
+3. **Sem teste ainda:** `capture` de janela sem suporte a DPI num monitor com escala; teclado
+   e mouse em jogo real; `world_to_screen` com a matriz de um jogo; overlay com vários
+   monitores, DPI misto e queda da GPU.
+4. **Detalhe:** o `tests/run_test.py` termina com um `ResourceWarning` de arquivo não fechado.
 
 **Dicas práticas:**
 - Para testar sem venv: `maturin build --release -o <pasta>` e depois
   `pip install --force-reinstall <pasta>/*.whl`. O `maturin develop` exige venv.
 - O console do Windows é cp1252: rode os testes com `PYTHONIOENCODING=utf-8` ou
   `python -X utf8`. Com `-I`, só o `-X utf8` funciona.
-- Contagem esperada: memória 209, entrada 148, overlay 76, struct32 23 (só na CI).
-- Método novo vai também para o `peekmem.pyi` e o `CHEATSHEET.md`.
+- Contagem esperada: memória 290, entrada 148, overlay 76, janela 39, struct32 23 (só na CI,
+  que tem Python de 32 bits; nesta máquina não há). O `run_test.py` testa 32 bits também, com
+  o `cmd.exe` do SysWOW64.
+- Método novo vai também para o `peekmem.pyi` e o `CHEATSHEET.md` (versão no topo dele também).
+- Editar arquivo por heredoc no Bash estraga escapes como `\xee` e `\n`: use um script em
+  arquivo (pasta de rascunho) para trocas com barra invertida.
 
 ---
 
@@ -272,14 +269,17 @@ peekmem/
 │   ├── scan.rs         <- AOB scan com SIMD + testes unitários
 │   ├── overlay.rs      <- overlay em Direct2D
 │   ├── input.rs        <- teclado e mouse
+│   ├── capture.rs      <- imagem de uma janela (Input.capture)
 │   ├── window.rs       <- encontrar janelas (overlay e entrada)
 │   └── error.rs        <- peekmem.MemoryAccessError e o aviso de nome antigo
 ├── examples/           <- overlay_demo.py, mini_game.py, input_probe.py
 └── tests/
-    ├── run_test.py     <- teste funcional (201 casos)
+    ├── run_test.py     <- teste funcional (290 casos)
     ├── target_proc.py  <- processo-alvo com valores conhecidos
-    ├── overlay_test.py <- overlay: confere pixels na tela (50 casos)
+    ├── overlay_test.py <- overlay: confere pixels na tela (76 casos)
     ├── input_test.py   <- entrada: confere as mensagens recebidas (148 casos)
+    ├── window_test.py  <- captura e estado da janela (39 casos)
+    ├── struct32_test.py <- pk.Struct contra um alvo de 32 bits (23 casos, só na CI)
     └── README.md
 ```
 

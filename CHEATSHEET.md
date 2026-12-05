@@ -1,4 +1,4 @@
-# peekmem 0.11.0: todas as funções
+# peekmem 0.12.0: todas as funções
 
 | Seção | Para quê |
 |---|---|
@@ -49,7 +49,7 @@ pk.mouse.position               # (x, y) do cursor na tela
 | `pk.list_windows(parent=None)` | Janelas visíveis; com `parent` (um `hwnd`), os controles dentro dela | `[(hwnd, pid, classe, título), ...]` |
 | `pk.mouse` | O mouse do Windows inteiro ([Mouse](#mouse)) | |
 | `pk.keyboard` | O teclado do Windows inteiro ([Teclado](#teclado)) | |
-| `pk.__version__` | Versão instalada | `"0.11.0"` |
+| `pk.__version__` | Versão instalada | `"0.12.0"` |
 
 ### Posição 3D na tela
 
