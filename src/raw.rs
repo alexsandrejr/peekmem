@@ -7,7 +7,7 @@
 //!   processes()                 -> Vec<(pid, nome)>
 //!   pid_by_name(name)           -> Option<u32>
 //!   modules(pid)                -> Vec<(nome, base, tamanho)>
-//!   regions(&Handle)            -> Vec<(inicio, tamanho, "rwx")>, so as legiveis
+//!   regions(&Handle)            -> Vec<(inicio, tamanho, "rwx", tipo)>, so as legiveis
 //!   is_alive / is_64bit / path  -> informacoes do processo
 //!   protect / alloc / free      -> protecao e alocacao no processo
 
@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::Memory::{
     VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, VirtualQueryEx, MEMORY_BASIC_INFORMATION,
-    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE, PAGE_EXECUTE_READ,
     PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY,
     PAGE_READWRITE, PAGE_WRITECOPY,
 };
@@ -325,7 +325,20 @@ pub fn path(h: &Handle) -> PyResult<String> {
 }
 
 /// Regioes legiveis: (inicio, tamanho, protecao "rwx").
-pub fn regions(h: &Handle) -> PyResult<Vec<(usize, usize, String)>> {
+/// Tipo de uma regiao: "private" (heap, pilha, alloc), "image" (exe e dll) ou
+/// "mapped" (arquivo ou memoria compartilhada).
+fn kind_name(t: u32) -> &'static str {
+    match t {
+        MEM_PRIVATE => "private",
+        MEM_IMAGE => "image",
+        MEM_MAPPED => "mapped",
+        _ => "?",
+    }
+}
+
+pub type Region = (usize, usize, String, &'static str);
+
+pub fn regions(h: &Handle) -> PyResult<Vec<Region>> {
     let mut out = Vec::new();
     let mut addr = 0usize;
     loop {
@@ -351,7 +364,7 @@ pub fn regions(h: &Handle) -> PyResult<Vec<(usize, usize, String)>> {
         let usable = mbi.State == MEM_COMMIT && mbi.Protect & PAGE_GUARD == 0;
         let prot = prot_name(mbi.Protect);
         if usable && prot.starts_with('r') {
-            out.push((start, mbi.RegionSize, prot.to_string()));
+            out.push((start, mbi.RegionSize, prot.to_string(), kind_name(mbi.Type)));
         }
         match start.checked_add(mbi.RegionSize) {
             Some(next) if next > addr => addr = next,

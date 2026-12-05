@@ -329,6 +329,28 @@ a volta em 4 GB), `read_array`/`read_many` com `"pointer"` e o `"pointer"` do `S
 `"pointer64"` (forçar 8 bytes num alvo de 32 bits quase nunca é o que se quer).
 O `target_proc.py` agora monta o layout pelo tamanho do ponteiro e informa os offsets.
 
+### 5.11 Pedidos do bot, 0.12.0 (2026-12-05)
+
+O bot (cliente de jogo de 32 bits) ainda tinha um arquivo com `ctypes`. Feito um item por vez,
+com a assinatura aprovada pelo usuário antes do seguinte; nada que existia mudou de comportamento.
+
+- **`Input.capture(region=None)`** (`src/capture.rs`): `PrintWindow(PW_CLIENTONLY |
+  PW_RENDERFULLCONTENT)` num DIB section de 32 bits, de cima para baixo, guardado no `Input` e
+  refeito só quando o tamanho muda. Devolve `(largura, altura, bytearray)` BGRA, que o
+  `numpy.frombuffer` aceita sem cópia; `None` se minimizada; pixels reais, como o mouse e o
+  `Overlay.size`. Com o DIB section não precisa de `GetDIBits`: 26 ms a 1920×1038 (o bot fazia
+  43 ms). Janela da GPU (VS Code, Chrome) não sai preta. 1000 capturas sem crescer o GDI.
+- **`Input.client_size`, `is_minimized`, `exists`** (`exists` nunca dá erro).
+- **`Process.write_array`**: o par do `read_array`; confere tudo antes (`OverflowError`).
+- **`align=` no `scan`/`scan_all`** (padrão 1) e **`scan_value(value, type, ...)`**: o
+  alinhamento é conferido no `Pattern`, então os desalinhados não contam para o teto de
+  resultados. No `scan_value`, `align` padrão = tamanho do tipo.
+- **`regions(detail=True)`** com o tipo (`"private"`, `"image"`, `"mapped"`) e **`kind=`** nas
+  buscas pela memória toda, como o `prot`.
+- **`Struct(..., oversize="cut" | "empty")`** para `gcc_string` e `msvc_string`, e
+  **`Process.read_gcc_string`**, que sempre devolve `""` com tamanho acima do máximo. Ponteiro
+  inválido com tamanho dentro do máximo continua `MemoryAccessError`.
+
 ---
 
 ## 6. Validação funcional (2026-12-02, Linux)

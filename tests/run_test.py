@@ -26,6 +26,56 @@ def check(name, got, want):
     ok, fail = ok + good, fail + (not good)
     print(f"  {'PASS' if good else 'FAIL'}  {name:<22} got={got!r} want={want!r}")
 
+def gcc_string(proc, at, data, ptr, size=None, letters=None):
+    """Monta um std::string do GCC em `at`: ponteiro, tamanho, buffer curto (16 bytes).
+    Ate 15 letras o ponteiro aponta para o buffer; senao, para `letters`."""
+    buf = at + 2 * ptr
+    where = buf if letters is None else letters
+    proc.write_bytes(where, data + b"\0")
+    n = len(data) if size is None else size
+    proc.write_bytes(at, where.to_bytes(ptr, "little") + n.to_bytes(ptr, "little"))
+
+
+def gcc_cases(proc, m, ptr, tag):
+    """Curto, longo, vazio e tamanho absurdo, em `m` (memoria de proc.alloc)."""
+    gcc_string(proc, m, b"Ash", ptr)
+    gcc_string(proc, m + 0x40, b"Professor Carvalho de Pallet", ptr, letters=m + 0x400)
+    gcc_string(proc, m + 0x80, b"", ptr)
+    proc.write_bytes(m + 0x500, b"lixo" * 32)
+    gcc_string(proc, m + 0xC0, b"", ptr, size=0x41414141, letters=m + 0x600)
+    proc.write_bytes(m + 0x100, (m + 0x500).to_bytes(ptr, "little") + (0x41414141).to_bytes(ptr, "little"))
+    proc.write_bytes(m + 0x140, (0x10).to_bytes(ptr, "little") + (0x7FFFFFF0).to_bytes(ptr, "little"))
+    gcc_string(proc, m + 0x180, "Ação".encode("latin-1"), ptr)
+    gcc_string(proc, m + 0x1C0, "Olá".encode("utf-16-le"), ptr, size=3)
+    gcc_string(proc, m + 0x200, b"x" * 16, ptr, letters=m + 0x700)   # exatamente o maximo
+    r = proc.read_gcc_string
+    check(f"read_gcc_string curto {tag}", r(m), "Ash")
+    check(f"read_gcc_string longo {tag}", r(m + 0x40), "Professor Carvalho de Pallet")
+    check(f"read_gcc_string vazio {tag}", r(m + 0x80), "")
+    check(f"read_gcc_string absurdo {tag}", r(m + 0x100), "")
+    check(f"absurdo, ponteiro invalido {tag}", r(m + 0x140), "")
+    check(f"read_gcc_string max_len {tag}", (r(m + 0x40, max_len=27), r(m + 0x40, max_len=28)),
+          ("", "Professor Carvalho de Pallet"))
+    check(f"read_gcc_string latin-1 {tag}", r(m + 0x180, encoding="latin-1"), "Ação")
+    check(f"read_gcc_string utf-16 {tag}", r(m + 0x1C0, encoding="utf-16"), "Olá")
+    cut = pk.Struct({"a": (0, "gcc_string", 16), "b": (0x100, "gcc_string", 16), "c": (0x200, "gcc_string", 16)})
+    empty = pk.Struct({"a": (0, "gcc_string", 16), "b": (0x100, "gcc_string", 16), "c": (0x200, "gcc_string", 16),
+                       "d": (0x140, "gcc_string", 16), "e": (0x40, "gcc_string", 16)}, oversize="empty")
+    got = proc.read_struct(m, cut)
+    check(f"Struct cut (padrao) {tag}", (got["a"], got["b"], got["c"]), ("Ash", "lixo" * 4, "x" * 16))
+    got = proc.read_struct(m, empty)
+    check(f"Struct oversize=empty {tag}", (got["a"], got["b"], got["c"], got["d"], got["e"]),
+          ("Ash", "", "x" * 16, "", ""))
+    lat = pk.Struct({"s": (0x180, "gcc_string")}, encoding="latin-1", oversize="empty")
+    check(f"Struct latin-1 empty {tag}", proc.read_struct(m, lat)["s"], "Ação")
+    # msvc_string: 16 bytes (letras curtas ou ponteiro), tamanho, capacidade
+    proc.write_bytes(m + 0x240, (m + 0x500).to_bytes(ptr, "little").ljust(16, b"\0")
+                     + (0x41414141).to_bytes(ptr, "little") + (0x41414141).to_bytes(ptr, "little"))
+    ms = lambda o: pk.Struct({"s": (0x240, "msvc_string", 8)}, oversize=o)
+    check(f"msvc_string cut / empty {tag}", (proc.read_struct(m, ms("cut"))["s"], proc.read_struct(m, ms("empty"))["s"]),
+          ("lixo" * 2, ""))
+
+
 try:
     p = pk.Process(a["pid"])
     print(f"\nProcess aberto: {p!r}  (pid alvo {a['pid']})\n")
@@ -163,6 +213,27 @@ try:
         n = struct.calcsize("<" + f)
         check(f"read_array {t}", p.read_array(w, t, 3), vals)
         check(f"read_many {t}", p.read_many([w + 2 * n, w], t), [vals[2], vals[0]])
+        wvals = [-7, 1, 2**(8 * n - 1) - 1] if t.startswith("int") else [5, 0, 2**(8 * n) - 1]
+        if t.startswith("float"): wvals = [-1.5, 0.25, 3e9]
+        p.write_bytes(w, b"\xee" * 32)
+        p.write_array(w, t, wvals)
+        check(f"write_array {t}", (p.read_array(w, t, 3), p.read_bytes(w + 3 * n, 1)), (wvals, b"\xee"))
+    p.write_bytes(w, b"\xee" * 8)
+    p.write_array(w, "int32", (-1, -2))
+    check("write_array tupla", p.read_array(w, "int32", 2), [-1, -2])
+    p.write_array(w, "float32", [1, 2])
+    check("write_array float32 com int", p.read_array(w, "float32", 2), [1.0, 2.0])
+    p.write_array(0x10, "int32", [])
+    check("write_array vazio", "ok", "ok")
+    p.write_bytes(w, b"\xee" * 8)
+    for name, fn in [("write_array uint8 300", lambda: p.write_array(w, "uint8", [1, 300])),
+                     ("write_array uint32 negativo", lambda: p.write_array(w, "uint32", [5, -1])),
+                     ("write_array int8 -129", lambda: p.write_array(w, "int8", [-129]))]:
+        try:
+            fn(); check(name, "sem excecao", "OverflowError")
+        except OverflowError:
+            check(name, "OverflowError", "OverflowError")
+    check("write_array: nada gravado", p.read_bytes(w, 8), b"\xee" * 8)
 
     print("\n-- UTF-16 --")
     check("read_string utf-16", p.read_string(a["wide"], 10, "utf-16"), "Olá, 世界")
@@ -185,6 +256,83 @@ try:
     check("protect restaura", (p.protect(m, 4096, "rw-"), prot_at(m)), ("---", ["rw-"]))
     p.free(m)
     check("free", prot_at(m), [])
+
+    print("\n-- scan alinhado e scan_value --")
+    m = p.alloc(4096)
+    V = 0x6ADEB790
+    for off in (0x100, 0x205, 0x302):  # alinhado em 4, desalinhado, alinhado em 2
+        p.write_uint32(m + off, V)
+    pat = "90 B7 DE 6A"
+    check("scan_all align=1 (padrao)", p.scan_all(pat, start=m, size=4096), [m + 0x100, m + 0x205, m + 0x302])
+    check("scan_all align=2", p.scan_all(pat, start=m, size=4096, align=2), [m + 0x100, m + 0x302])
+    check("scan_all align=4", p.scan_all(pat, start=m, size=4096, align=4), [m + 0x100])
+    check("scan align=2 pula desalinhado", p.scan(pat, start=m + 0x101, size=3000, align=2), m + 0x302)
+    check("scan align=4 sem achado", p.scan(pat, start=m + 0x101, size=3000, align=4), None)
+    hits = p.scan_all(pat, prot="rw-", align=4)
+    check("scan_all prot + align", (m + 0x100 in hits, m + 0x205 in hits, m + 0x302 in hits), (True, False, False))
+    check("scan_value uint32 (align do tipo)", p.scan_value(V, "uint32", start=m, size=4096), [m + 0x100])
+    check("scan_value align=1", p.scan_value(V, "uint32", start=m, size=4096, align=1),
+          [m + 0x100, m + 0x205, m + 0x302])
+    hits = p.scan_value(V, "uint32", prot="rw-")
+    check("scan_value na memoria toda", (m + 0x100 in hits, m + 0x205 in hits), (True, False))
+    p.write_int32(m + 0x400, -123456)
+    p.write_float32(m + 0x408, 1.5)
+    p.write_uint64(m + 0x500, m)
+    p.write_int16(m + 0x602, -3)
+    check("scan_value int32 negativo", p.scan_value(-123456, "int32", start=m, size=4096), [m + 0x400])
+    check("scan_value float32", p.scan_value(1.5, "float32", start=m, size=4096), [m + 0x408])
+    check("scan_value pointer", p.scan_value(m, "pointer", start=m, size=4096), [m + 0x500])
+    check("scan_value int16", p.scan_value(-3, "int16", start=m, size=4096), [m + 0x602])
+    for name, fn, exc in [("align=3", lambda: p.scan_all(pat, start=m, size=64, align=3), ValueError),
+                          ("align=0", lambda: p.scan(pat, start=m, size=64, align=0), ValueError),
+                          ("scan_value tipo", lambda: p.scan_value(1, "int", start=m, size=64), ValueError),
+                          ("scan_value uint8 300", lambda: p.scan_value(300, "uint8", start=m, size=64),
+                           OverflowError)]:
+        try:
+            fn(); check(name, "sem excecao", exc.__name__)
+        except exc:
+            check(name, exc.__name__, exc.__name__)
+
+    print("\n-- tipo das regioes --")
+    short, full = p.regions(), p.regions(detail=True)
+    check("regions(): tuplas de 3", {len(r) for r in short}, {3})
+    check("regions(detail=True): tuplas de 4", {len(r) for r in full}, {4})
+    check("detail: mesmas regioes", [r[:3] for r in full] == short, True)
+    kind_at = lambda addr: [r[3] for r in p.regions(detail=True) if r[0] <= addr < r[0] + r[1]]
+    check("alloc e private", kind_at(m), ["private"])
+    check("modulo e image", kind_at(p.module_base(MODULE)), ["image"])
+    check("tipos conhecidos", {r[3] for r in full} <= {"private", "image", "mapped"}, True)
+    check("ha regiao mapped", "mapped" in {r[3] for r in full}, True)
+    hits = p.scan_value(V, "uint32", prot="rw-", kind="private")
+    check("scan_value kind=private", m + 0x100 in hits, True)
+    check("scan_value kind=image", m + 0x100 in p.scan_value(V, "uint32", kind="image"), False)
+    check("scan_all kind=private", m + 0x100 in p.scan_all(pat, kind="private", align=4), True)
+    check("scan kind=mapped nao acha", p.scan(pat, kind="mapped", align=4) != m + 0x100, True)
+    for name, fn in [("kind desconhecido", lambda: p.scan_all(pat, kind="heap")),
+                     ("kind com modulo", lambda: p.scan(pat, MODULE, kind="image")),
+                     ("kind com faixa", lambda: p.scan_value(V, "uint32", start=m, size=64, kind="private"))]:
+        try:
+            fn(); check(name, "sem excecao", "ValueError")
+        except ValueError as e:
+            check(name, "ValueError", "ValueError")
+            print(f"        -> {e}")
+    p.free(m)
+
+    print("\n-- std::string do GCC --")
+    m = p.alloc(4096)
+    gcc_cases(p, m, 8, "(64 bits)")
+    for name, fn in [("oversize desconhecido", lambda: pk.Struct({"s": (0, "gcc_string")}, oversize="zero")),
+                     ("read_gcc_string encoding", lambda: p.read_gcc_string(m, encoding="ascii"))]:
+        try:
+            fn(); check(name, "sem excecao", "ValueError")
+        except ValueError as e:
+            check(name, "ValueError", "ValueError")
+            print(f"        -> {e}")
+    try:
+        p.read_gcc_string(0x10); check("read_gcc_string invalido", "sem excecao", "MemoryAccessError")
+    except pk.MemoryAccessError:
+        check("read_gcc_string invalido", "MemoryAccessError", "MemoryAccessError")
+    p.free(m)
 
     print("\n-- informacoes e 32 bits --")
     check("is_alive", p.is_alive, True)
@@ -209,6 +357,10 @@ try:
         check("follow (32 bits)", p32.follow(m, [0, 0x10, 0x8]), m + 0x208)
         check("follow (32 bits) negativo", p32.follow(m + 4, [0xFFFFFFFC, 0x10, 0]), m + 0x200)
         check("read_array pointer (32 bits)", p32.read_array(m, "pointer", 2), [m + 0x100, 0xFFFFFFFF])
+        p32.write_array(m + 0x40, "pointer", [m, 0xFFFFFFFF])
+        check("write_array pointer (32 bits)", p32.read_bytes(m + 0x40, 8), m.to_bytes(4, "little") + b"\xff" * 4)
+        gcc_cases(p32, p32.alloc(4096), 4, "(32 bits)")
+        check("scan_value pointer (32 bits)", p32.scan_value(m, "pointer", start=m, size=4096), [m + 0x40])
         check("read_many pointer (32 bits)", p32.read_many([m, m + 0x110], "pointer"), [m + 0x100, m + 0x200])
         S32 = pk.Struct({"p": (0, "pointer"), "lixo": (4, "uint32")})
         check("Struct pointer (32 bits)", p32.read_struct(m, S32), {"p": m + 0x100, "lixo": 0xFFFFFFFF, "_address": m})
@@ -258,6 +410,7 @@ try:
     p.write_bool(w, True)
     check("write_bool", (p.read_bool(w), p.read_uint8(w)), (True, 1))
     for name, fn in [("tipo desconhecido", lambda: p.read_array(w, "int", 1)),
+                     ("write_array tipo desconhecido", lambda: p.write_array(w, "int", [1])),
                      ("tipo no read_many", lambda: p.read_many([w], "f32")),
                      ("bytes sem size", lambda: p.read_many([w], "bytes")),
                      ("size sem bytes", lambda: p.read_many([w], "int32", 4)),
@@ -383,6 +536,7 @@ try:
                      ("array gigante",     lambda: p.read_array(a["arr"], "float32", 2**58)),
                      ("array overflow",    lambda: p.read_array(a["arr"], "float64", 2**62)),
                      ("array invalido",    lambda: p.read_array(0x10, "int32", 4)),
+                     ("write_array invalido", lambda: p.write_array(0x10, "int32", [1, 2])),
                      ("read_string utf-16 gigante", lambda: p.read_string(a["wide"], 2**60, "utf-16")),
                      ("protect invalido",  lambda: p.protect(a["wbuf"], 8, "xyz")),
                      ("protect nao mapeado", lambda: p.protect(0x10, 8, "rw-")),

@@ -18,6 +18,7 @@ pub struct Pattern {
     pub mask: Vec<bool>, // true = compara, false = curinga (??)
     anchor_idx: usize,   // indice do primeiro byte nao-curinga
     anchor_val: u8,
+    align: usize, // so enderecos multiplos disto casam (1 = qualquer um)
 }
 
 impl Pattern {
@@ -51,7 +52,24 @@ impl Pattern {
             anchor_idx,
             bytes,
             mask,
+            align: 1,
         })
+    }
+
+    /// Padrao sem curingas, a partir dos bytes (nao vazio).
+    pub fn exact(bytes: Vec<u8>) -> Self {
+        Self { anchor_val: bytes[0], anchor_idx: 0, mask: vec![true; bytes.len()], bytes, align: 1 }
+    }
+
+    /// So enderecos multiplos de `align` (potencia de 2) casam.
+    pub fn aligned(mut self, align: usize) -> PyResult<Self> {
+        if !align.is_power_of_two() {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "align must be a power of 2 (1, 2, 4, 8...), not {align}"
+            )));
+        }
+        self.align = align;
+        Ok(self)
     }
 
     pub fn len(&self) -> usize {
@@ -59,7 +77,10 @@ impl Pattern {
     }
 
     #[inline]
-    fn matches_at(&self, hay: &[u8], pos: usize) -> bool {
+    fn matches_at(&self, hay: &[u8], pos: usize, base: usize) -> bool {
+        if base.wrapping_add(pos) & (self.align - 1) != 0 {
+            return false;
+        }
         // SAFETY de indice garantida pelo chamador (pos + len <= hay.len())
         for i in 0..self.bytes.len() {
             if self.mask[i] && hay[pos + i] != self.bytes[i] {
@@ -69,8 +90,9 @@ impl Pattern {
         true
     }
 
-    /// Primeiro offset dentro de `hay` que casa, ou None.
-    pub fn find(&self, hay: &[u8]) -> Option<usize> {
+    /// Primeiro offset dentro de `hay` que casa, ou None. `base`: o endereco de
+    /// `hay[0]`, para conferir o alinhamento.
+    pub fn find(&self, hay: &[u8], base: usize) -> Option<usize> {
         let plen = self.bytes.len();
         if hay.len() < plen {
             return None;
@@ -90,7 +112,7 @@ impl Pattern {
             if start > last_start {
                 return None;
             }
-            if self.matches_at(hay, start) {
+            if self.matches_at(hay, start, base) {
                 return Some(start);
             }
             search_from = anchor_pos + 1;
@@ -135,7 +157,7 @@ impl Pattern {
     ) -> PyResult<Option<usize>> {
         let mut hit = None;
         self.each_chunk(start, size, chunk, read, |addr, buf| {
-            hit = self.find(buf).map(|off| addr + off);
+            hit = self.find(buf, addr).map(|off| addr + off);
             Ok(hit.is_some())
         })?;
         Ok(hit)
@@ -153,7 +175,7 @@ impl Pattern {
     ) -> PyResult<Vec<usize>> {
         let mut out = Vec::new();
         self.each_chunk(start, size, chunk, read, |addr, buf| {
-            out.extend(self.find_all(buf).into_iter().map(|off| addr + off));
+            out.extend(self.find_all(buf, addr).into_iter().map(|off| addr + off));
             if out.len() > max {
                 return Err(err_msg("too many matches: use a more specific pattern"));
             }
@@ -162,8 +184,8 @@ impl Pattern {
         Ok(out)
     }
 
-    /// Todos os offsets que casam.
-    pub fn find_all(&self, hay: &[u8]) -> Vec<usize> {
+    /// Todos os offsets que casam (`base` como em `find`).
+    pub fn find_all(&self, hay: &[u8], base: usize) -> Vec<usize> {
         let mut out = Vec::new();
         let plen = self.bytes.len();
         if hay.len() < plen {
@@ -179,7 +201,7 @@ impl Pattern {
                 if start > last_start {
                     break;
                 }
-                if self.matches_at(hay, start) {
+                if self.matches_at(hay, start, base) {
                     out.push(start);
                 }
             }
@@ -200,14 +222,14 @@ mod tests {
     fn finds_simple_pattern() {
         let hay = [0x00, 0x48, 0x8B, 0x05, 0xDE, 0xAD, 0x90];
         let p = Pattern::parse("48 8B 05 ?? ??").unwrap();
-        assert_eq!(p.find(&hay), Some(1));
+        assert_eq!(p.find(&hay, 0), Some(1));
     }
 
     #[test]
     fn returns_none_when_absent() {
         let hay = [0x11, 0x22, 0x33];
         let p = Pattern::parse("48 8B").unwrap();
-        assert_eq!(p.find(&hay), None);
+        assert_eq!(p.find(&hay, 0), None);
     }
 
     #[test]
@@ -229,7 +251,7 @@ mod tests {
     fn find_all_chunked_has_no_gaps_or_duplicates() {
         let hay = b"abaXababaYaba";
         let p = Pattern::parse("61 62 61").unwrap(); // "aba", com sobreposicao
-        let want = p.find_all(hay);
+        let want = p.find_all(hay, 0);
         assert_eq!(want, vec![0, 4, 6, 10]);
         for chunk in 1..=20 {
             let read = |a: usize, b: &mut [u8]| {
@@ -257,6 +279,25 @@ mod tests {
     fn finds_all_matches() {
         let hay = [0xAA, 0xBB, 0x00, 0xAA, 0xBB];
         let p = Pattern::parse("AA BB").unwrap();
-        assert_eq!(p.find_all(&hay), vec![0, 3]);
+        assert_eq!(p.find_all(&hay, 0), vec![0, 3]);
+    }
+
+    #[test]
+    fn aligned_matches() {
+        let hay = [0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA];
+        let p = Pattern::parse("AA").unwrap().aligned(4).unwrap();
+        assert_eq!(p.find_all(&hay, 0), vec![0, 4]);
+        assert_eq!(p.find_all(&hay, 1), vec![3]); // hay[0] no endereco 1
+        assert_eq!(p.find(&hay, 2), Some(2));
+        for chunk in 1..=8 {
+            let read = |a: usize, b: &mut [u8]| {
+                b.copy_from_slice(&hay[a - 1..][..b.len()]);
+                Ok(())
+            };
+            assert_eq!(p.find_all_chunked(1, hay.len(), chunk, 9, read).unwrap(), vec![4]);
+        }
+        assert!(Pattern::parse("AA").unwrap().aligned(3).is_err());
+        assert!(Pattern::parse("AA").unwrap().aligned(0).is_err());
+        assert_eq!(Pattern::exact(vec![1, 2]).find(&[0, 1, 2], 0), Some(1));
     }
 }

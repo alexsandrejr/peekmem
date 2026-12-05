@@ -117,8 +117,9 @@ e o número é o tamanho em bits (divida por 8 para ter os bytes).
 |---|---|
 | `read_string(address, max_len=64, encoding="utf-8")` | Lê e devolve o texto até o primeiro zero |
 | `write_string(address, text, nul=True, encoding="utf-8")` | Escreve; com `nul=True`, põe um zero no fim |
+| `read_gcc_string(address, max_len=256, encoding="utf-8")` | Lê um `std::string` de jogo feito com GCC/MinGW; `""` se o tamanho passa de `max_len` |
 
-`encoding` é `"utf-8"` ou `"utf-16"`. `max_len` conta bytes em UTF-8 e caracteres em UTF-16 (um emoji
+`encoding` é `"utf-8"` ou `"utf-16"` (no `read_gcc_string`, também `"latin-1"`). `max_len` conta bytes em UTF-8 e caracteres em UTF-16 (um emoji
 conta como 2).
 
 > [!TIP]
@@ -149,6 +150,7 @@ Mais rápido que ler um por um. Os dois devolvem uma lista.
 | Função | O que faz |
 |---|---|
 | `read_array(address, type, count)` | `count` valores seguidos a partir de um endereço |
+| `write_array(address, type, values)` | Escreve os valores seguidos, numa escrita só |
 | `read_many(addresses, type, size=None)` | Um valor de cada endereço da lista |
 | `write_many(items)` | Escreve vários pares `(endereço, bytes)` |
 
@@ -158,6 +160,7 @@ Mais rápido que ler um por um. Os dois devolvem uma lista.
 
 ```python
 proc.read_array(base + 0x100, "int32", 50)               # 50 números seguidos
+proc.write_array(base + 0x100, "int32", [-1, 200])        # dois números seguidos
 proc.read_many([base + 0x10, base + 0x90], "float32")    # um de cada lugar
 proc.read_many([base + 0x10, base + 0x90], "bytes", 16)  # 16 bytes de cada lugar
 proc.write_many([(base + 0x10, b"\x01"), (base + 0x40, b"\xff")])
@@ -186,7 +189,7 @@ mob["hp"]
 
 | Função | O que faz |
 |---|---|
-| `pk.Struct(fields, encoding="utf-8")` | O mapa da entidade. `encoding`: `"utf-8"`, `"latin-1"` ou `"utf-16"`. `Mob.names` lista os campos |
+| `pk.Struct(fields, encoding="utf-8", oversize="cut")` | O mapa da entidade. `encoding`: `"utf-8"`, `"latin-1"` ou `"utf-16"`. `Mob.names` lista os campos |
 | `read_struct(address, layout)` | Uma entidade |
 | `read_structs(addresses, layout, errors="raise")` | Uma de cada endereço (lista de ponteiros). `errors="skip"`: a que falhar vira `None` |
 | `read_struct_array(address, layout, count, stride)` | `count` seguidas na memória, uma a cada `stride` bytes |
@@ -205,6 +208,10 @@ seguem o programa: 4 bytes se ele for de 32 bits, 8 se for de 64.
 | `"msvc_string"` | `std::string` de jogo feito com Visual Studio | Opcional: máximo, padrão 256 |
 
 Os tipos de texto com ponteiro se ajustam sozinhos a programas de 32 e 64 bits.
+
+O `gcc_string` e o `msvc_string` guardam o tamanho do texto. Se ele passa do máximo, o padrão
+(`oversize="cut"`) corta no máximo; com `oversize="empty"` o campo vem `""`. Use `"empty"` quando
+o objeto pode já ter sido liberado: o tamanho vira lixo, e o texto cortado seria lixo também.
 
 ```python
 # lista de ponteiros: o jogo guarda o endereço de cada mob
@@ -252,6 +259,7 @@ Módulos são o .exe e as .dll.
 | `clear_module_cache()` | Esquece o cache, se uma DLL foi recarregada | |
 | `modules()` | Módulos carregados | `[(nome, início, tamanho), ...]` |
 | `regions()` | Partes da memória que dá para ler | `[(início, tamanho, proteção), ...]` |
+| `regions(detail=True)` | O mesmo, com o tipo de cada parte | `[(início, tamanho, proteção, tipo), ...]` |
 
 ### Proteção e memória nova
 
@@ -273,14 +281,16 @@ proc.protect(endereco, 16, antes)
 ### Procurar um padrão de bytes
 
 ```python
-scan(pattern, module=None, *, start=None, size=None, prot=None)
-scan_all(pattern, module=None, *, start=None, size=None, prot=None)
+scan(pattern, module=None, *, start=None, size=None, prot=None, align=1)
+scan_all(pattern, module=None, *, start=None, size=None, prot=None, align=1)
+scan_value(value, type, module=None, *, start=None, size=None, prot=None, align=None)
 ```
 
 | Função | O que faz |
 |---|---|
 | `scan` | Devolve o primeiro endereço que casa, ou `None` |
 | `scan_all` | Devolve todos, numa lista (vazia se não achar) |
+| `scan_value` | Todos os endereços que guardam um número: `scan_value(100, "int32")` |
 
 `pattern` é um texto em hexadecimal, e `??` vale qualquer byte: `"48 8B 05 ?? ?? ?? ??"`. Onde
 procura depende do que você passar:
@@ -294,7 +304,18 @@ procura depende do que você passar:
 ```python
 proc.scan("48 8B 05 ?? ?? ?? ??", "client.dll")
 proc.scan_all("88 77 66 55", prot="rw-")
+proc.scan_all("88 77 66 55", prot="rw-", align=4)   # só endereços múltiplos de 4
+proc.scan_value(endereco, "pointer", prot="rw-")     # quem guarda este endereço?
+proc.scan_value(endereco, "pointer", prot="rw-", kind="private")  # só no heap
 ```
+
+`kind` limita a busca na memória toda pelo tipo da região, como o `prot`: `"private"` (heap e
+`alloc`), `"image"` (o exe e as dll) ou `"mapped"` (arquivos e memória compartilhada).
+
+`align` (1, 2, 4, 8...) aceita só endereços múltiplos dele; o padrão 1 aceita todos. O
+`scan_value` monta o padrão a partir do número, com os tipos do `read_array` (`"pointer"` tem 4
+bytes num processo de 32 bits); sem `align`, usa o tamanho do tipo. `align=1` acha também os
+desalinhados.
 
 > [!NOTE]
 > No `scan_all` de módulo e de toda a memória, mais de 1.000.000 de resultados é erro.
@@ -428,8 +449,20 @@ O método pode mudar em uma chamada só: `jogo.keyboard.press("w", method="scan"
 |---|---|
 | `jogo.hwnd` | Número da janela alvo, ou `None` |
 | `jogo.is_focused` | `True` se o alvo está em primeiro plano; precisa de alvo |
+| `jogo.client_size` | `(largura, altura)` da área da janela, em pixels; `(0, 0)` se minimizada |
+| `jogo.is_minimized` | `True` se a janela está minimizada |
+| `jogo.exists` | `False` se a janela fechou; nunca dá erro |
 | `focus(timeout=1.0)` | Traz a janela para o primeiro plano; dá erro se o Windows não deixar |
 | `fake_focus()` | Avisa a janela que ela tem o foco, sem mudar o foco de verdade |
+| `capture(region=None)` | Imagem da área da janela: `(largura, altura, bytearray)` em BGRA, de cima para baixo; `None` se minimizada |
+
+A captura funciona com a janela atrás de outras e com jogos desenhados pela placa de vídeo.
+`region=(x, y, largura, altura)` pega só um pedaço, cortado para caber na janela. Com numpy:
+
+```python
+w, h, dados = jogo.capture()
+img = numpy.frombuffer(dados, numpy.uint8).reshape(h, w, 4)  # sem cópia
+```
 
 ### Mouse
 

@@ -6,9 +6,11 @@
 //!   scan.rs     -> AOB / pattern scan com SIMD
 //!   overlay.rs  -> overlay transparente
 //!   input.rs    -> teclado e mouse
+//!   capture.rs  -> imagem de uma janela
 //!   window.rs   -> encontrar janelas
 //!   error.rs    -> excecao `peekmem.MemoryAccessError`
 
+mod capture;
 mod error;
 mod input;
 mod overlay;

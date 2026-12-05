@@ -1,6 +1,6 @@
 [package]
 name = "peekmem"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 description = "Fast external process memory library for Python, written in Rust"
 license = "MIT"
@@ -49,6 +49,7 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",

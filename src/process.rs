@@ -159,13 +159,40 @@ impl Kind {
             Self::Pointer => list::<u64>(py, buf),
         }
     }
+
+    /// Valores do Python -> bytes, conferindo todos antes (OverflowError se nao cabe).
+    fn to_bytes(self, values: &[Bound<'_, PyAny>]) -> PyResult<Vec<u8>> {
+        fn bytes<'py, T: Copy + for<'a> FromPyObject<'a, 'py, Error: Into<PyErr>>>(values: &[Bound<'py, PyAny>]) -> PyResult<Vec<u8>> {
+            let n = std::mem::size_of::<T>();
+            let mut out = Vec::with_capacity(values.len() * n);
+            for v in values {
+                let x: T = v.extract().map_err(Into::into)?;
+                // SAFETY: T e um numero simples, sem padding
+                out.extend_from_slice(unsafe { std::slice::from_raw_parts(&x as *const T as *const u8, n) });
+            }
+            Ok(out)
+        }
+        match self {
+            Self::I8 => bytes::<i8>(values),
+            Self::U8 => bytes::<u8>(values),
+            Self::I16 => bytes::<i16>(values),
+            Self::U16 => bytes::<u16>(values),
+            Self::I32 => bytes::<i32>(values),
+            Self::U32 | Self::Pointer32 => bytes::<u32>(values),
+            Self::I64 => bytes::<i64>(values),
+            Self::U64 | Self::Pointer => bytes::<u64>(values),
+            Self::F32 => bytes::<f32>(values),
+            Self::F64 => bytes::<f64>(values),
+        }
+    }
 }
 
 /// Onde `scan` procura.
 enum Area<'a> {
     Range(usize, usize),
     Module(&'a str),
-    Regions(Option<&'a str>),
+    /// protecao e tipo
+    Regions(Option<&'a str>, Option<&'a str>),
 }
 
 impl<'a> Area<'a> {
@@ -174,17 +201,27 @@ impl<'a> Area<'a> {
         start: Option<usize>,
         size: Option<usize>,
         prot: Option<&'a str>,
+        kind: Option<&'a str>,
     ) -> PyResult<Self> {
         let bad = |m: &str| Err(PyValueError::new_err(m.to_string()));
-        match (module, start, size, prot) {
-            (Some(m), None, None, None) => Ok(Self::Module(m)),
-            (None, Some(s), Some(n), None) => Ok(Self::Range(s, n)),
-            (None, None, None, p) => Ok(Self::Regions(p)),
+        if let Some(k) = kind {
+            if !KINDS.contains(&k) {
+                return bad(&format!("unknown kind {k:?}: use private, image or mapped"));
+            }
+        }
+        let filter = prot.is_some() || kind.is_some();
+        match (module, start, size, filter) {
+            (Some(m), None, None, false) => Ok(Self::Module(m)),
+            (None, Some(s), Some(n), false) => Ok(Self::Range(s, n)),
+            (None, None, None, _) => Ok(Self::Regions(prot, kind)),
             (_, Some(_), None, _) | (_, None, Some(_), _) => bad("give start and size together"),
-            _ => bad("give module, start and size, or prot: only one of them"),
+            _ => bad("give module, start and size, or prot and kind: only one of them"),
         }
     }
 }
+
+/// Tipos de regiao de `regions(detail=True)` e do `kind=`.
+const KINDS: [&str; 3] = ["private", "image", "mapped"];
 
 /// true = UTF-16, false = UTF-8.
 fn is_utf16(encoding: &str) -> PyResult<bool> {
@@ -265,17 +302,17 @@ impl Process {
         let (base, size) = self.module_range(module)?;
         Ok(raw::regions(&self.handle)?
             .into_iter()
-            .map(|(start, len, _)| (start.max(base), (start + len).min(base + size)))
+            .map(|(start, len, ..)| (start.max(base), (start + len).min(base + size)))
             .filter(|(s, e)| s < e)
             .collect())
     }
 
-    /// Regioes legiveis [inicio, fim) do processo, filtradas por protecao.
-    fn region_parts(&self, prot: Option<&str>) -> PyResult<Vec<(usize, usize)>> {
+    /// Regioes legiveis [inicio, fim) do processo, filtradas por protecao e tipo.
+    fn region_parts(&self, prot: Option<&str>, kind: Option<&str>) -> PyResult<Vec<(usize, usize)>> {
         Ok(raw::regions(&self.handle)?
             .into_iter()
-            .filter(|(_, _, p)| prot.is_none_or(|want| want == p.as_str()))
-            .map(|(start, len, _)| (start, start + len))
+            .filter(|(_, _, p, k)| prot.is_none_or(|want| want == p.as_str()) && kind.is_none_or(|want| want == *k))
+            .map(|(start, len, ..)| (start, start + len))
             .collect())
     }
 
@@ -409,36 +446,33 @@ impl Process {
     // ------------------------------------------------------ scan ---
 
     /// Le a faixa numa leitura so e escaneia com SIMD, com o GIL liberado.
-    fn scan_range(&self, py: Python<'_>, pattern: &str, start: usize, size: usize) -> PyResult<Option<usize>> {
-        let pat = Pattern::parse(pattern)?;
+    fn scan_range(&self, py: Python<'_>, pat: &Pattern, start: usize, size: usize) -> PyResult<Option<usize>> {
         if size < pat.len() {
             return Ok(None);
         }
         py.detach(|| {
             let mut buf = zeroed(size)?;
             raw::read(&self.handle, start, &mut buf)?;
-            Ok(pat.find(&buf).map(|off| start + off))
+            Ok(pat.find(&buf, start).map(|off| start + off))
         })
     }
 
-    fn scan_range_all(&self, py: Python<'_>, pattern: &str, start: usize, size: usize) -> PyResult<Vec<usize>> {
-        let pat = Pattern::parse(pattern)?;
+    fn scan_range_all(&self, py: Python<'_>, pat: &Pattern, start: usize, size: usize) -> PyResult<Vec<usize>> {
         if size < pat.len() {
             return Ok(Vec::new());
         }
         py.detach(|| {
             let mut buf = zeroed(size)?;
             raw::read(&self.handle, start, &mut buf)?;
-            Ok(pat.find_all(&buf).into_iter().map(|o| start + o).collect())
+            Ok(pat.find_all(&buf, start).into_iter().map(|o| start + o).collect())
         })
     }
 
     /// Modulo inteiro, pulando as partes nao legiveis.
-    fn scan_module(&self, py: Python<'_>, module: &str, pattern: &str) -> PyResult<Option<usize>> {
-        let pat = Pattern::parse(pattern)?;
+    fn scan_module(&self, py: Python<'_>, module: &str, pat: &Pattern) -> PyResult<Option<usize>> {
         py.detach(|| {
             for (s, e) in merge_spans(self.module_parts(module)?.into_iter()) {
-                let hit = self.scan_span(&pat, s, e)?;
+                let hit = self.scan_span(pat, s, e)?;
                 if hit.is_some() {
                     return Ok(hit);
                 }
@@ -447,13 +481,12 @@ impl Process {
         })
     }
 
-    fn scan_module_all(&self, py: Python<'_>, module: &str, pattern: &str) -> PyResult<Vec<usize>> {
-        let pat = Pattern::parse(pattern)?;
+    fn scan_module_all(&self, py: Python<'_>, module: &str, pat: &Pattern) -> PyResult<Vec<usize>> {
         py.detach(|| {
             let mut out = Vec::new();
             for (s, e) in merge_spans(self.module_parts(module)?.into_iter()) {
                 let room = MAX_MATCHES - out.len();
-                out.extend(self.collect_span(&pat, s, e, room, &mut false)?);
+                out.extend(self.collect_span(pat, s, e, room, &mut false)?);
             }
             Ok(out)
         })
@@ -461,20 +494,25 @@ impl Process {
 
     /// Toda a memoria legivel, ou so a com a protecao `prot`. Regioes que o alvo
     /// libera durante a busca sao puladas.
-    fn scan_regions(&self, py: Python<'_>, pattern: &str, prot: Option<&str>) -> PyResult<Option<usize>> {
-        let pat = Pattern::parse(pattern)?;
+    fn scan_regions(
+        &self,
+        py: Python<'_>,
+        pat: &Pattern,
+        prot: Option<&str>,
+        kind: Option<&str>,
+    ) -> PyResult<Option<usize>> {
         check_prot(prot)?;
         py.detach(|| {
-            let parts = self.region_parts(prot)?;
+            let parts = self.region_parts(prot, kind)?;
             let mut skipped = false;
             for (s, e) in merge_spans(parts.iter().copied()) {
-                let mut hit = self.scan_span(&pat, s, e);
+                let mut hit = self.scan_span(pat, s, e);
                 if hit.is_err() {
                     // Algo sumiu no meio: tenta cada regiao do trecho sozinha.
                     skipped = true;
                     hit = Ok(None);
                     for &(a, b) in parts.iter().filter(|(a, b)| *a >= s && *b <= e) {
-                        if let Ok(Some(found)) = self.scan_span(&pat, a, b) {
+                        if let Ok(Some(found)) = self.scan_span(pat, a, b) {
                             hit = Ok(Some(found));
                             break;
                         }
@@ -489,17 +527,22 @@ impl Process {
         })
     }
 
-    fn scan_regions_all(&self, py: Python<'_>, pattern: &str, prot: Option<&str>) -> PyResult<Vec<usize>> {
-        let pat = Pattern::parse(pattern)?;
+    fn scan_regions_all(
+        &self,
+        py: Python<'_>,
+        pat: &Pattern,
+        prot: Option<&str>,
+        kind: Option<&str>,
+    ) -> PyResult<Vec<usize>> {
         check_prot(prot)?;
         py.detach(|| {
-            let parts = self.region_parts(prot)?;
+            let parts = self.region_parts(prot, kind)?;
             let mut out: Vec<usize> = Vec::new();
             let mut skipped = false;
             for (s, e) in merge_spans(parts.iter().copied()) {
                 let mut full = false;
                 let room = MAX_MATCHES - out.len();
-                match self.collect_span(&pat, s, e, room, &mut full) {
+                match self.collect_span(pat, s, e, room, &mut full) {
                     Ok(hits) => out.extend(hits),
                     Err(err) if full => return Err(err),
                     Err(_) => {
@@ -507,7 +550,7 @@ impl Process {
                         skipped = true;
                         for &(a, b) in parts.iter().filter(|(a, b)| *a >= s && *b <= e) {
                             let room = MAX_MATCHES - out.len();
-                            match self.collect_span(&pat, a, b, room, &mut full) {
+                            match self.collect_span(pat, a, b, room, &mut full) {
                                 Ok(hits) => out.extend(hits),
                                 Err(err) if full => return Err(err),
                                 Err(_) => {}
@@ -519,6 +562,14 @@ impl Process {
             self.check_alive(skipped)?;
             Ok(out)
         })
+    }
+
+    fn scan_all_in(&self, py: Python<'_>, pat: &Pattern, area: Area<'_>) -> PyResult<Vec<usize>> {
+        match area {
+            Area::Range(s, n) => self.scan_range_all(py, pat, s, n),
+            Area::Module(m) => self.scan_module_all(py, m, pat),
+            Area::Regions(p, k) => self.scan_regions_all(py, pat, p, k),
+        }
     }
 }
 
@@ -556,6 +607,14 @@ impl Process {
     /// Uma entidade inteira numa leitura: `{campo: valor, ..., "_address": address}`.
     fn read_struct<'py>(&self, py: Python<'py>, address: usize, layout: &Struct) -> PyResult<Bound<'py, PyDict>> {
         self.reader()?.read_struct(py, layout, address)
+    }
+
+    /// `std::string` do GCC: ponteiro das letras e tamanho (do tamanho do ponteiro
+    /// do alvo). Devolve "" se o tamanho passa de `max_len` caracteres (lixo de um
+    /// objeto ja liberado). `encoding`: "utf-8", "latin-1" ou "utf-16".
+    #[pyo3(signature = (address, max_len = 256, encoding = "utf-8"))]
+    fn read_gcc_string(&self, py: Python<'_>, address: usize, max_len: usize, encoding: &str) -> PyResult<String> {
+        self.reader()?.read_gcc_string(py, address, max_len, encoding)
     }
 
     /// Varias entidades, juntando as leituras. `errors="skip"`: a que falhar vira None.
@@ -780,6 +839,24 @@ impl Process {
         kind.to_list(py, &buf)
     }
 
+    /// O par de `read_array`: os valores seguidos a partir de `address`, numa escrita
+    /// so. Todos sao conferidos antes (OverflowError se um nao cabe no tipo).
+    #[pyo3(signature = (address, r#type, values))]
+    fn write_array(
+        &self,
+        py: Python<'_>,
+        address: usize,
+        r#type: &str,
+        values: Vec<Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let kind = Kind::parse(r#type)?.for_target(self.bits64()?);
+        let buf = kind.to_bytes(&values)?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        py.detach(|| raw::write(&self.handle, address, &buf))
+    }
+
     /// Um valor de cada endereco, juntando as leituras. Resultado na ordem de
     /// `addresses`; se qualquer um falhar, levanta MemoryAccessError.
     /// `type`: int8, uint8, int16, uint16, int32, uint32, int64, uint64, float32,
@@ -895,9 +972,16 @@ impl Process {
     // --------------------------------------------------- regioes ---
 
     /// Regioes legiveis do processo: lista de (inicio, tamanho, protecao), com
-    /// protecao no formato "rwx" (ex: "r-x"). Guard pages ficam de fora.
-    fn regions(&self, py: Python<'_>) -> PyResult<Vec<(usize, usize, String)>> {
-        py.detach(|| raw::regions(&self.handle))
+    /// protecao no formato "rwx" (ex: "r-x"). Guard pages ficam de fora. Com
+    /// `detail`, (inicio, tamanho, protecao, tipo), tipo "private", "image" ou "mapped".
+    #[pyo3(signature = (detail = false))]
+    fn regions(&self, py: Python<'_>, detail: bool) -> PyResult<Py<PyAny>> {
+        let all = py.detach(|| raw::regions(&self.handle))?;
+        if detail {
+            return Ok(all.into_pyobject(py)?.into_any().unbind());
+        }
+        let short: Vec<_> = all.into_iter().map(|(s, n, p, _)| (s, n, p)).collect();
+        Ok(short.into_pyobject(py)?.into_any().unbind())
     }
 
     // ------------------------------------- protecao e alocacao ---
@@ -924,8 +1008,11 @@ impl Process {
     /// Primeiro endereco que casa com o padrao "48 8B 05 ?? ?? ?? ??", ou None.
     /// Onde procura: num modulo (`module`), em [start, start+size), ou, sem
     /// nenhum dos dois, em toda a memoria legivel (so na protecao `prot`, se
-    /// der, ex: "rw-" para dados). Partes nao legiveis sao puladas.
-    #[pyo3(signature = (pattern, module = None, *, start = None, size = None, prot = None))]
+    /// der, ex: "rw-" para dados). Partes nao legiveis sao puladas. `align`: so
+    /// enderecos multiplos dele (potencia de 2). `kind`: so regioes desse tipo
+    /// ("private", "image" ou "mapped"), como `prot`.
+    #[pyo3(signature = (pattern, module = None, *, start = None, size = None, prot = None, align = 1, kind = None))]
+    #[allow(clippy::too_many_arguments)]
     fn scan(
         &self,
         py: Python<'_>,
@@ -934,16 +1021,21 @@ impl Process {
         start: Option<usize>,
         size: Option<usize>,
         prot: Option<&str>,
+        align: usize,
+        kind: Option<&str>,
     ) -> PyResult<Option<usize>> {
-        match Area::of(module, start, size, prot)? {
-            Area::Range(s, n) => self.scan_range(py, pattern, s, n),
-            Area::Module(m) => self.scan_module(py, m, pattern),
-            Area::Regions(p) => self.scan_regions(py, pattern, p),
+        let area = Area::of(module, start, size, prot, kind)?;
+        let pat = Pattern::parse(pattern)?.aligned(align)?;
+        match area {
+            Area::Range(s, n) => self.scan_range(py, &pat, s, n),
+            Area::Module(m) => self.scan_module(py, m, &pat),
+            Area::Regions(p, k) => self.scan_regions(py, &pat, p, k),
         }
     }
 
     /// Todos os enderecos que casam; mesmas regras de `scan`.
-    #[pyo3(signature = (pattern, module = None, *, start = None, size = None, prot = None))]
+    #[pyo3(signature = (pattern, module = None, *, start = None, size = None, prot = None, align = 1, kind = None))]
+    #[allow(clippy::too_many_arguments)]
     fn scan_all(
         &self,
         py: Python<'_>,
@@ -952,12 +1044,35 @@ impl Process {
         start: Option<usize>,
         size: Option<usize>,
         prot: Option<&str>,
+        align: usize,
+        kind: Option<&str>,
     ) -> PyResult<Vec<usize>> {
-        match Area::of(module, start, size, prot)? {
-            Area::Range(s, n) => self.scan_range_all(py, pattern, s, n),
-            Area::Module(m) => self.scan_module_all(py, m, pattern),
-            Area::Regions(p) => self.scan_regions_all(py, pattern, p),
-        }
+        let area = Area::of(module, start, size, prot, kind)?;
+        let pat = Pattern::parse(pattern)?.aligned(align)?;
+        self.scan_all_in(py, &pat, area)
+    }
+
+    /// Todos os enderecos que guardam `value` no tipo `type` ("int32", "pointer"...),
+    /// com as regras de `scan`. "pointer" segue o alvo (4 bytes num de 32 bits).
+    /// `align`: sem ele, o tamanho do tipo; `align=1` acha tambem os desalinhados.
+    #[pyo3(signature = (value, r#type, module = None, *, start = None, size = None, prot = None, align = None, kind = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn scan_value(
+        &self,
+        py: Python<'_>,
+        value: Bound<'_, PyAny>,
+        r#type: &str,
+        module: Option<&str>,
+        start: Option<usize>,
+        size: Option<usize>,
+        prot: Option<&str>,
+        align: Option<usize>,
+        kind: Option<&str>,
+    ) -> PyResult<Vec<usize>> {
+        let area = Area::of(module, start, size, prot, kind)?;
+        let kind = Kind::parse(r#type)?.for_target(self.bits64()?);
+        let pat = Pattern::exact(kind.to_bytes(&[value])?).aligned(align.unwrap_or(kind.size()))?;
+        self.scan_all_in(py, &pat, area)
     }
 
     fn __repr__(&self) -> String {

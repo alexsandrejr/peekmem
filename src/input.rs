@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyByteArray, PyDict, PyList, PyTuple};
 
 use windows::core::Error as WinError;
 use windows::Win32::Foundation::*;
@@ -29,6 +29,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::capture;
 use crate::window::{self, DpiScope, Target};
 
 /// Quanto esperar por uma janela no metodo `message`.
@@ -1621,6 +1622,8 @@ pub struct Input {
     core: Core,
     mouse: Py<Mouse>,
     keyboard: Py<Keyboard>,
+    /// DC e bitmap de `capture`, guardados entre chamadas.
+    canvas: Mutex<Option<capture::Canvas>>,
 }
 
 impl Input {
@@ -1658,6 +1661,7 @@ impl Input {
             mouse: Py::new(py, Mouse { core: core.clone() })?,
             keyboard: Py::new(py, Keyboard { core: core.clone() })?,
             core,
+            canvas: Mutex::new(None),
         })
     }
 
@@ -1836,6 +1840,29 @@ impl Input {
         self.core.is_focused()
     }
 
+    /// (largura, altura) da area cliente do alvo, em pixels reais (os de `capture`
+    /// e do `Overlay.size`). (0, 0) se minimizado.
+    #[getter]
+    fn client_size(&self) -> PyResult<(i32, i32)> {
+        let h = self.core.shared.target()?;
+        let _dpi = DpiScope::enter();
+        Ok(client_size(h))
+    }
+
+    /// O alvo esta minimizado?
+    #[getter]
+    fn is_minimized(&self) -> PyResult<bool> {
+        let h = self.core.shared.target()?;
+        Ok(unsafe { IsIconic(h) }.as_bool())
+    }
+
+    /// A janela alvo ainda existe? Nunca da erro (False sem alvo).
+    #[getter]
+    fn exists(&self) -> bool {
+        let h = self.core.shared.hwnd;
+        h != 0 && unsafe { IsWindow(hwnd_of(h)) }.as_bool()
+    }
+
     /// Traz o alvo para o primeiro plano (restaura se minimizado).
     #[pyo3(signature = (timeout = 1.0))]
     fn focus(&self, py: Python<'_>, timeout: f64) -> PyResult<()> {
@@ -1898,6 +1925,34 @@ impl Input {
             done += 1;
         }
         Ok(done)
+    }
+
+    /// Imagem da area cliente do alvo: (largura, altura, bytes BGRA de cima para
+    /// baixo). `region` (x, y, largura, altura) na area cliente, cortada para caber.
+    /// Funciona com a janela atras de outras; None se ela esta minimizada.
+    #[pyo3(signature = (region = None))]
+    fn capture(
+        &self,
+        py: Python<'_>,
+        region: Option<(i32, i32, i32, i32)>,
+    ) -> PyResult<Option<(usize, usize, Py<PyByteArray>)>> {
+        let sh = &self.core.shared;
+        py.detach(|| {
+            let h = sh.target()?;
+            // so se trava este Mutex sem o GIL: pegar o GIL com ele travado nao prende
+            let mut canvas = self.canvas.lock().unwrap();
+            let Some(shot) = capture::shoot(h, &mut canvas, region)? else {
+                return Ok(None);
+            };
+            let c = canvas.as_ref().unwrap();
+            Python::attach(|py| {
+                let data = PyByteArray::new_with(py, shot.len(), |out| {
+                    capture::copy(c, &shot, out);
+                    Ok(())
+                })?;
+                Ok(Some((shot.w, shot.h, data.unbind())))
+            })
+        })
     }
 
     /// Solta todas as teclas e botoes que este Input apertou.

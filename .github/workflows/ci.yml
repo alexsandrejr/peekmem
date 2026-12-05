@@ -93,6 +93,9 @@ jobs:
       - run: python tests/input_test.py
         env:
           PYTHONIOENCODING: utf-8
+      - run: python tests/window_test.py
+        env:
+          PYTHONIOENCODING: utf-8
 
   # pk.Struct contra um alvo de 32 bits: o peekmem (64 bits) le um Python x86.
   struct32:

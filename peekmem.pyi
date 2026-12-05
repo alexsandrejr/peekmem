@@ -16,6 +16,8 @@ IntType = Literal["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64"
 FloatType = Literal["float32", "float64"]
 Encoding = Literal["utf-8", "utf-16"]
 Protection = Literal["r--", "rw-", "r-x", "rwx"]
+# private: heap, pilha, alloc; image: exe e dll; mapped: arquivo ou memoria compartilhada
+RegionKind = Literal["private", "image", "mapped"]
 
 FieldType = Literal["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
                     "float32", "float64", "bool", "pointer", "pointer32", "vector3", "bytes",
@@ -28,7 +30,10 @@ class Struct:
     "gcc_string" e "msvc_string" e o maximo de caracteres (padrao 256). Os de ponteiro seguem
     o alvo: 4 bytes num processo de 32 bits, 8 num de 64. "pointer32" e sempre 4."""
     def __init__(self, fields: Mapping[str, Union[Tuple[int, FieldType], Tuple[int, FieldType, int]]],
-                 encoding: Literal["utf-8", "latin-1", "utf-16"] = "utf-8") -> None: ...
+                 encoding: Literal["utf-8", "latin-1", "utf-16"] = "utf-8",
+                 oversize: Literal["cut", "empty"] = "cut") -> None:
+        """oversize: gcc_string ou msvc_string com tamanho acima do maximo vem cortado ("cut")
+        ou "" ("empty", para objeto ja liberado, com lixo no tamanho)."""
     @property
     def names(self) -> List[str]: ...
     def __len__(self) -> int: ...
@@ -97,6 +102,10 @@ class Process:
     def read_array(self, address: int, type: IntType, count: int) -> List[int]: ...
     @overload
     def read_array(self, address: int, type: FloatType, count: int) -> List[float]: ...
+    def write_array(self, address: int, type: Union[IntType, FloatType],
+                    values: Sequence[Union[int, float]]) -> None:
+        """O par de read_array, numa escrita so. Confere tudo antes: OverflowError se um valor
+        nao cabe no tipo, e nada e escrito."""
     @overload
     def read_many(self, addresses: Sequence[int], type: IntType) -> List[int]: ...
     @overload
@@ -113,6 +122,10 @@ class Process:
     def read_string(self, address: int, max_len: int = 64, encoding: Encoding = "utf-8") -> str: ...
     def write_string(self, address: int, text: str, nul: bool = True,
                      encoding: Encoding = "utf-8") -> None: ...
+    def read_gcc_string(self, address: int, max_len: int = 256,
+                        encoding: Literal["utf-8", "latin-1", "utf-16"] = "utf-8") -> str:
+        """std::string do GCC: ponteiro das letras e tamanho, do tamanho do ponteiro do alvo.
+        "" se o tamanho passa de max_len caracteres."""
     def follow(self, base: int, offsets: Sequence[int]) -> int:
         """Cadeia de ponteiros: le um ponteiro em cada offset menos o ultimo, que so e somado.
         Ponteiros do tamanho do alvo (num de 32 bits, igual a follow32)."""
@@ -140,7 +153,11 @@ class Process:
     def module_base(self, name: str) -> int: ...
     def modules(self) -> List[Tuple[str, int, int]]: ...
     def clear_module_cache(self) -> None: ...
-    def regions(self) -> List[Tuple[int, int, str]]: ...
+    @overload
+    def regions(self, detail: Literal[False] = False) -> List[Tuple[int, int, str]]: ...
+    @overload
+    def regions(self, detail: Literal[True]) -> List[Tuple[int, int, str, RegionKind]]:
+        """(inicio, tamanho, protecao, tipo)."""
 
     # protecao (devolve a anterior) e alocacao
     def protect(self, address: int, size: int, prot: str) -> str: ...
@@ -148,10 +165,20 @@ class Process:
     def free(self, address: int) -> None: ...
 
     # scan: num modulo, numa faixa (start e size) ou, sem nada, na memoria toda
+    # align: so enderecos multiplos dele (1, 2, 4, 8...); 1 aceita todos
+    # kind: so regioes desse tipo, como prot (so na busca pela memoria toda)
     def scan(self, pattern: str, module: Optional[str] = None, *, start: Optional[int] = None,
-             size: Optional[int] = None, prot: Optional[Protection] = None) -> Optional[int]: ...
+             size: Optional[int] = None, prot: Optional[Protection] = None,
+             align: int = 1, kind: Optional[RegionKind] = None) -> Optional[int]: ...
     def scan_all(self, pattern: str, module: Optional[str] = None, *, start: Optional[int] = None,
-                 size: Optional[int] = None, prot: Optional[Protection] = None) -> List[int]: ...
+                 size: Optional[int] = None, prot: Optional[Protection] = None,
+                 align: int = 1, kind: Optional[RegionKind] = None) -> List[int]: ...
+    def scan_value(self, value: Union[int, float], type: Union[IntType, FloatType],
+                   module: Optional[str] = None, *, start: Optional[int] = None,
+                   size: Optional[int] = None, prot: Optional[Protection] = None,
+                   align: Optional[int] = None, kind: Optional[RegionKind] = None) -> List[int]:
+        """Todos os enderecos que guardam value no tipo dado ("pointer" segue o alvo). Onde
+        procura: como no scan. align: sem ele, o tamanho do tipo; 1 acha os desalinhados."""
 
 # 0xRRGGBBAA, um nome ("red", "lime"...), "#RRGGBB", "#RRGGBBAA", (r, g, b) ou (r, g, b, a)
 Color = Union[int, str, Tuple[int, int, int], Tuple[int, int, int, int]]
@@ -263,8 +290,22 @@ class Input:
     def hwnd(self) -> Optional[int]: ...
     @property
     def is_focused(self) -> bool: ...
+    @property
+    def client_size(self) -> Tuple[int, int]:
+        """(largura, altura) da area cliente em pixels reais, como capture e Overlay.size.
+        (0, 0) se minimizada."""
+    @property
+    def is_minimized(self) -> bool: ...
+    @property
+    def exists(self) -> bool:
+        """A janela ainda existe? Nunca da erro (False sem alvo)."""
     def focus(self, timeout: float = 1.0) -> None: ...
     def fake_focus(self) -> None: ...
+    def capture(self, region: Optional[Tuple[int, int, int, int]] = None,
+                ) -> Optional[Tuple[int, int, bytearray]]:
+        """Imagem da area cliente: (largura, altura, bytes BGRA de cima para baixo), pronta para
+        numpy.frombuffer(dados, numpy.uint8).reshape(altura, largura, 4). region: (x, y, largura,
+        altura), cortada para caber. Funciona atras de outras janelas; None se minimizada."""
     def sequence(self, steps: Sequence[Step], method: Optional[Method] = None) -> None: ...
     def repeat(self, step: Union[Step, List[Step]], times: Optional[int] = None,
                interval: float = 0.1, stop: Optional[Key] = None,

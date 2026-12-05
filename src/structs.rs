@@ -203,6 +203,27 @@ fn get_ptr(b: &[u8], ptr: usize) -> usize {
     }
 }
 
+/// Tamanho de texto lido do alvo, contra o maximo `n`: cortado em `n`, ou None
+/// (texto vazio) com `empty` quando passa. Objeto ja liberado tem lixo no tamanho.
+fn text_len(size: usize, n: usize, empty: bool) -> Option<usize> {
+    match size > n {
+        true if empty => None,
+        _ => Some(size.min(n)),
+    }
+}
+
+/// `std::string` do GCC em `b` (ponteiro das letras, tamanho), com as letras lidas do alvo.
+fn gcc_text(h: &Handle, b: &[u8], ptr: usize, n: usize, enc: Encoding, empty: bool) -> PyResult<String> {
+    let Some(len) = text_len(get_ptr(&b[ptr..], ptr), n, empty) else {
+        return Ok(String::new());
+    };
+    let mut letters = zeroed(len * enc.char_size())?;
+    if len > 0 {
+        raw::read(h, get_ptr(b, ptr), &mut letters)?;
+    }
+    Ok(enc.decode(&letters, false))
+}
+
 /// Le `len` bytes; se a faixa passa do fim da memoria legivel, le ate o fim da
 /// pagina (texto terminado em zero perto do fim de um bloco).
 fn read_tolerant(h: &Handle, at: usize, len: usize) -> PyResult<Vec<u8>> {
@@ -226,6 +247,8 @@ fn read_tolerant(h: &Handle, at: usize, len: usize) -> PyResult<Vec<u8>> {
 pub struct Struct {
     fields: Vec<Field>,
     encoding: Encoding,
+    /// `oversize="empty"`: texto com tamanho acima do maximo vira "".
+    empty_oversize: bool,
     /// Chave "_address", criada uma vez.
     address_key: Py<PyString>,
 }
@@ -277,18 +300,14 @@ impl Struct {
                     0 => Val::S(String::new()),
                     p => Val::S(enc.decode(&read_tolerant(h, p, n * cs)?, true)),
                 },
-                Ty::GccText(n) => {
-                    let (p, len) = (get_ptr(b, ptr), get_ptr(&b[ptr..], ptr).min(n));
-                    let mut letters = zeroed(len * cs)?;
-                    if len > 0 {
-                        raw::read(h, p, &mut letters)?;
-                    }
-                    Val::S(enc.decode(&letters, false))
-                }
+                Ty::GccText(n) => Val::S(gcc_text(h, b, ptr, n, enc, self.empty_oversize)?),
                 Ty::MsvcText(n) => {
                     let size = get_ptr(&b[16..], ptr);
                     let cap = get_ptr(&b[16 + ptr..], ptr);
-                    let len = size.min(n);
+                    let Some(len) = text_len(size, n, self.empty_oversize) else {
+                        out.push(Val::S(String::new()));
+                        continue;
+                    };
                     if cap < 16 / cs {
                         // curto: as letras estao nos 16 bytes do proprio objeto
                         Val::S(enc.decode(&b[..(len * cs).min(16)], false))
@@ -440,10 +459,17 @@ impl Struct {
 impl Struct {
     /// `pk.Struct({"vida": (0x10, "int32"), "nome": (0x20, "string", 32)})`.
     /// `encoding`: dos campos de texto, "utf-8", "latin-1" ou "utf-16".
+    /// `oversize`: o que fazer quando o tamanho de um "gcc_string" ou "msvc_string"
+    /// passa do maximo: "cut" (cortar no maximo) ou "empty" (devolver "").
     #[new]
-    #[pyo3(signature = (fields, encoding = "utf-8"))]
-    fn new(py: Python<'_>, fields: &Bound<'_, PyDict>, encoding: &str) -> PyResult<Self> {
+    #[pyo3(signature = (fields, encoding = "utf-8", oversize = "cut"))]
+    fn new(py: Python<'_>, fields: &Bound<'_, PyDict>, encoding: &str, oversize: &str) -> PyResult<Self> {
         let encoding = Encoding::parse(encoding)?;
+        let empty_oversize = match oversize {
+            "cut" => false,
+            "empty" => true,
+            _ => return Err(bad(format!("unknown oversize {oversize:?}: use \"cut\" or \"empty\""))),
+        };
         let mut out = Vec::new();
         for (k, v) in fields.iter() {
             let name: String = k
@@ -473,7 +499,7 @@ impl Struct {
         if out.is_empty() {
             return Err(bad("a Struct needs at least one field"));
         }
-        Ok(Self { fields: out, encoding, address_key: PyString::intern(py, "_address").unbind() })
+        Ok(Self { fields: out, encoding, empty_oversize, address_key: PyString::intern(py, "_address").unbind() })
     }
 
     /// Os nomes dos campos.
@@ -500,6 +526,16 @@ pub struct Reader<'a> {
 }
 
 impl Reader<'_> {
+    /// `std::string` do GCC solto; "" se o tamanho passa de `max`.
+    pub fn read_gcc_string(&self, py: Python<'_>, address: usize, max: usize, encoding: &str) -> PyResult<String> {
+        let enc = Encoding::parse(encoding)?;
+        py.detach(|| {
+            let mut b = zeroed(2 * self.ptr)?;
+            raw::read(self.handle, address, &mut b)?;
+            gcc_text(self.handle, &b, self.ptr, max, enc, true)
+        })
+    }
+
     pub fn read_struct<'py>(&self, py: Python<'py>, s: &Struct, address: usize) -> PyResult<Bound<'py, PyDict>> {
         let vals = py.detach(|| s.read_one(self.handle, address, self.ptr))?;
         s.to_dict(py, address, vals)
